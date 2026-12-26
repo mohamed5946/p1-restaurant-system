@@ -1,0 +1,111 @@
+name: Build Restaurant Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-restaurant-windows.yml'
+      - 'restaurant/**'
+      - 'shared/**'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build p1 Restaurant Windows installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.2
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: Add Windows platform (preserve lib and pubspec)
+        working-directory: restaurant
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse lib $env:RUNNER_TEMP\lib-backup
+          Copy-Item pubspec.yaml $env:RUNNER_TEMP\pubspec-backup.yaml
+          flutter create --platforms=windows --project-name p1_restaurant .
+          Remove-Item -Recurse -Force lib
+          Copy-Item -Recurse $env:RUNNER_TEMP\lib-backup lib
+          Copy-Item $env:RUNNER_TEMP\pubspec-backup.yaml pubspec.yaml -Force
+          flutter config --enable-windows-desktop
+
+      - name: Install dependencies
+        working-directory: restaurant
+        run: flutter pub get
+
+      - name: Static analysis
+        working-directory: restaurant
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build Windows release
+        working-directory: restaurant
+        run: flutter build windows --release --dart-define=P1_API_URL=https://p1-restaurant-api.ma4670156.workers.dev
+
+      - name: Package installer with Inno Setup
+        shell: pwsh
+        run: |
+          $releaseDir = "restaurant\build\windows\x64\runner\Release"
+          Get-ChildItem $releaseDir
+          $iss = @"
+          [Setup]
+          AppName=p1 Restaurant
+          AppVersion=1.0.0
+          AppPublisher=Mohamed El Sayed
+          DefaultDirName={autopf}\p1 Restaurant
+          DefaultGroupName=p1 Restaurant
+          OutputDir=installer
+          OutputBaseFilename=P1-Restaurant-Setup-1.0.0
+          Compression=lzma2
+          SolidCompression=yes
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          PrivilegesRequired=lowest
+          DisableProgramGroupPage=yes
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
+
+          [Files]
+          Source: "$releaseDir\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+          [Icons]
+          Name: "{group}\p1 Restaurant"; Filename: "{app}\p1_restaurant.exe"
+          Name: "{autodesktop}\p1 Restaurant"; Filename: "{app}\p1_restaurant.exe"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\p1_restaurant.exe"; Description: "Launch p1 Restaurant"; Flags: nowait postinstall skipifsilent
+          "@
+          Set-Content -Path installer.iss -Value $iss -Encoding UTF8
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc installer.iss
+          Get-Item installer\P1-Restaurant-Setup-1.0.0.exe | Select-Object Name, Length
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: P1-Restaurant-Setup-1.0.0
+          path: installer/P1-Restaurant-Setup-1.0.0.exe
+
+      - name: Publish installer to Release v1.0.0
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1.0.0 *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create v1.0.0 --title "p1 Restaurant System v1.0.0" --notes "p1 Restaurant System release"
+          }
+          gh release upload v1.0.0 installer/P1-Restaurant-Setup-1.0.0.exe --clobber
+          gh release view v1.0.0 --json assets --jq '.assets[] | .name + " " + (.size|tostring)'
