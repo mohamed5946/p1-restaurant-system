@@ -174,6 +174,7 @@ class CustomerViewModel extends ChangeNotifier {
   int _addressSeq = 0;
 
   Timer? _pollTimer;
+  bool _disposed = false;
 
   // Per-tab first-entry stagger registries so scrolling never re-hides items
   final FirstEntryRegistry homeMenuStaggerRegistry = FirstEntryRegistry();
@@ -190,7 +191,17 @@ class CustomerViewModel extends ChangeNotifier {
     config.addListener(_onConfigChanged);
   }
 
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
   void _onConfigChanged() {
+    if (_disposed) {
+      return;
+    }
     if (!config.isLoggedIn) {
       _stopPolling();
     }
@@ -199,6 +210,7 @@ class CustomerViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _stopPolling();
     config.removeListener(_onConfigChanged);
     super.dispose();
