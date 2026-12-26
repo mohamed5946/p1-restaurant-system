@@ -53,6 +53,13 @@
 
 ---
 
-## 4. سجل البناء والاختبار الآلي (يُحدّث فور اكتمال GitHub Actions)
-- حالة اختبارات السيرفر الآلية: 4/4 ناجحة (`p1_server.test.ts` + `e2e_realistic_flow.test.ts`).
-- حالة بناء وفحص ملفات APK `arm64-v8a` على GitHub Actions: قيد التثبيت والتحقق النهائي.
+## 4. سجل البناء والاختبار الآلي الموثق `[مصدر: GitHub Actions & Release v1.0.0]`
+- الريبو الخاص: `https://github.com/mohamed5946/p1-restaurant-system` (فرع `main`، الالتزام `3c36fee802613bd23061e90cd1f7053087068121`).
+- سجل التشغيل الأخضر بالكامل (7/7 Jobs): `https://github.com/mohamed5946/p1-restaurant-system/actions/runs/51929270160`
+  - اختبارات السيرفر الآلية (`p1_server.test.ts` + `e2e_realistic_flow.test.ts`): ناجحة بالكامل.
+  - فحص واختبارات `shared/` (`flutter analyze` + `flutter test`): ناجحة بالكامل.
+  - فحص واختبارات وبناء `customer/` و `restaurant/` و `courier/` وفحص اقتصار البنية على `lib/arm64-v8a/` فقط: ناجحة بالكامل.
+- صفحة الإصدار المنشور (`v1.0.0` — `Published`): `https://github.com/mohamed5946/p1-restaurant-system/releases/tag/v1.0.0`
+  1. `p1-customer-arm64.apk`: الحجم `18,441,748` بايت (`17.59 MB`) — `sha256:1a5b8b5dac791ca15429eff5560d50745a969efe0b0dc9c848626ac09825b829`
+  2. `p1-restaurant-arm64.apk`: الحجم `18,440,460` بايت (`17.59 MB`) — `sha256:70d6ce9b9288dab3109af40939a312108e71fbacf2b360e285ab1821d1fdc2d6`
+  3. `p1-courier-arm64.apk`: الحجم `18,178,784` بايت (`17.34 MB`) — `sha256:7ca7893a96f7a85ffc54b1ee0c75af6499c61fc62906ebdf23be7a479f9c4a47`
