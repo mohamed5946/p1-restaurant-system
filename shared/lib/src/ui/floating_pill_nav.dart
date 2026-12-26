@@ -1,0 +1,150 @@
+import 'package:flutter/material.dart';
+import '../formatting/p1_formatters.dart';
+
+class FloatingPillNavItem {
+  final IconData icon;
+  final IconData? activeIcon;
+  final String label;
+  final int badgeCount;
+
+  const FloatingPillNavItem({
+    required this.icon,
+    required this.label,
+    this.activeIcon,
+    this.badgeCount = 0,
+  });
+}
+
+/// Floating pill bottom navigation bar whose outer rounded corners are 100% transparent
+/// (the scrolling screen content shows through behind the pill when Scaffold.extendBody = true).
+class FloatingPillNav extends StatelessWidget {
+  final int currentIndex;
+  final List<FloatingPillNavItem> items;
+  final ValueChanged<int> onTap;
+  final Color activeColor;
+  final Color badgeColor;
+  final Color badgeTextColor;
+
+  const FloatingPillNav({
+    super.key,
+    required this.currentIndex,
+    required this.items,
+    required this.onTap,
+    this.activeColor = const Color(0xFF4F8C12),
+    this.badgeColor = const Color(0xFF9BE03F),
+    this.badgeTextColor = const Color(0xFF172706),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).padding.bottom;
+    return Material(
+      color: Colors.transparent,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset > 0 ? bottomInset + 8 : 14),
+        child: Container(
+          height: 66,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.97),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: const Color(0xFFE6EAE2), width: 1.2),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.12),
+                blurRadius: 24,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: List<Widget>.generate(items.length, (index) {
+              final item = items[index];
+              final active = index == currentIndex;
+              final fg = active ? activeColor : const Color(0xFF8C948A);
+              return Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onTap(index),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    margin: const EdgeInsets.symmetric(horizontal: 2),
+                    decoration: BoxDecoration(
+                      color: active
+                          ? activeColor.withValues(alpha: 0.12)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      clipBehavior: Clip.none,
+                      children: [
+                        Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              active ? (item.activeIcon ?? item.icon) : item.icon,
+                              size: 22,
+                              color: fg,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              item.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.visible,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                                color: fg,
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (item.badgeCount > 0)
+                          Positioned(
+                            top: 3,
+                            right: 10,
+                            child: TweenAnimationBuilder<double>(
+                              key: ValueKey<int>(item.badgeCount),
+                              tween: Tween<double>(begin: 1.32, end: 1.0),
+                              duration: const Duration(milliseconds: 320),
+                              curve: Curves.elasticOut,
+                              builder: (_, scale, child) =>
+                                  Transform.scale(scale: scale, child: child),
+                              child: Container(
+                                constraints: const BoxConstraints(
+                                  minWidth: 18,
+                                  minHeight: 18,
+                                ),
+                                padding: const EdgeInsets.symmetric(horizontal: 5),
+                                decoration: BoxDecoration(
+                                  color: badgeColor,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: Colors.white, width: 1.8),
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  P1Formatters.toWesternDigits('${item.badgeCount}'),
+                                  style: TextStyle(
+                                    color: badgeTextColor,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+}

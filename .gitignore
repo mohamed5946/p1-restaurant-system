@@ -1,0 +1,20 @@
+# Root .gitignore for p1 Restaurant System
+.DS_Store
+*.log
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.*
+
+# Flutter / Dart / Android build outputs
+**/build/
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/android/.gradle/
+**/android/local.properties
+**/android/key.properties
+**/*.jks
+**/*.keystore
+*.apk

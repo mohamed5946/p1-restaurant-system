@@ -1,0 +1,162 @@
+name: CI Tests & Build arm64 APKs
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  server-tests:
+    name: Server Automated Tests (SOLID + Routing + Pricing + Security)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run deterministic server test suite
+        working-directory: server
+        run: node --test tests/p1_server.test.ts tests/e2e_realistic_flow.test.ts
+
+  shared-tests:
+    name: Shared Package Analyze & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.2
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        working-directory: shared
+        run: flutter pub get
+
+      - name: Static analysis
+        working-directory: shared
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Unit & Widget tests
+        working-directory: shared
+        run: flutter test
+
+  build-apps:
+    name: Test & Build ${{ matrix.app }} (arm64-v8a)
+    runs-on: ubuntu-latest
+    needs: [server-tests, shared-tests]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: customer
+            apk_name: p1-customer-arm64.apk
+          - app: restaurant
+            apk_name: p1-restaurant-arm64.apk
+          - app: courier
+            apk_name: p1-courier-arm64.apk
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter 3.50.2
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: Install shared & app dependencies
+        run: |
+          cd shared && flutter pub get
+          cd ../${{ matrix.app }} && flutter pub get
+
+      - name: Run Flutter static analysis
+        working-directory: ${{ matrix.app }}
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run automated tests
+        working-directory: ${{ matrix.app }}
+        run: flutter test
+
+      - name: Build arm64-v8a release APK
+        working-directory: ${{ matrix.app }}
+        run: flutter build apk --release --target-platform android-arm64 --split-per-abi
+
+      - name: Verify APK contains ONLY arm64-v8a native ABI
+        working-directory: ${{ matrix.app }}
+        run: |
+          APK_PATH="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          test -f "$APK_PATH"
+          unzip -l "$APK_PATH" | grep "lib/arm64-v8a/"
+          if unzip -l "$APK_PATH" | grep -E "lib/(armeabi-v7a|x86|x86_64)/"; then
+            echo "ERROR: Unexpected non-arm64 ABI found in APK!"
+            exit 1
+          fi
+          cp "$APK_PATH" "../${{ matrix.apk_name }}"
+          ls -lh "../${{ matrix.apk_name }}"
+
+      - name: Upload built APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.app }}
+          path: ${{ matrix.apk_name }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Verified arm64-v8a Release
+    runs-on: ubuntu-latest
+    needs: [build-apps]
+    steps:
+      - name: Download all 3 arm64-v8a APKs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: apk-*
+          path: release-apks
+          merge-multiple: true
+
+      - name: Verify all 3 APKs & generate SHA-256 manifest
+        run: |
+          cd release-apks
+          test -f p1-customer-arm64.apk
+          test -f p1-restaurant-arm64.apk
+          test -f p1-courier-arm64.apk
+          sha256sum *.apk > sha256sums.txt
+          ls -lh *.apk
+          cat sha256sums.txt
+
+      - name: Publish GitHub Release v1.0.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: p1 Restaurant System v1.0.0 (arm64-v8a)
+          files: |
+            release-apks/p1-customer-arm64.apk
+            release-apks/p1-restaurant-arm64.apk
+            release-apks/p1-courier-arm64.apk
+            release-apks/sha256sums.txt
+          fail_on_unmatched_files: true
+          body: |
+            ## p1 Restaurant System — v1.0.0 (Android arm64-v8a)
+
+            - `p1-customer-arm64.apk` — برنامج العميل (تصميم Foodie + توجيه الفروع + متابعة الطلب وكود التسليم)
+            - `p1-restaurant-arm64.apk` — برنامج الفرع والتابلت + دور المالك (Admin + طابعة ESC/POS + إتاحة المنيو)
+            - `p1-courier-arm64.apk` — برنامج الدليفري (الطلبات الجاهزة + طلب واحد نشط + كود 4 أرقام + تسوية النقدية)

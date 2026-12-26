@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "p1-restaurant-api",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-26",
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    }
+  },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "SLA_ACCEPT_SECONDS": "180",
+    "AUTO_TRANSFER_SECONDS": "300",
+    "DEMO_OTP_HINT": "true"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "p1-restaurant-db",
+      "database_id": "REPLACE_VIA_DEPLOY_SCRIPT",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
