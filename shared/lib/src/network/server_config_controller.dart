@@ -6,7 +6,7 @@ import '../models/domain_models.dart';
 
 const String kDefaultCloudflareApiUrl = String.fromEnvironment(
   'P1_API_URL',
-  defaultValue: 'https://p1-restaurant-api.workers.dev',
+  defaultValue: 'https://p1-restaurant-api.ma4670156.workers.dev',
 );
 
 /// Manages editable Cloudflare Server Base URL, persisted AuthSession, and local JSON cache.
