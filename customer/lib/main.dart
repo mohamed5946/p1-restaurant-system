@@ -160,7 +160,6 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
       bottomNavigationBar: FloatingPillNav(
         currentIndex: _tabIndex,
         onTap: _switchTab,
-        activeColor: FoodieColors.royalPurple,
         badgeColor: FoodieColors.gold,
         badgeTextColor: FoodieColors.goldInk,
         items: <FloatingPillNavItem>[

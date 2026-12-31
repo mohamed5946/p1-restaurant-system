@@ -127,7 +127,6 @@ class _CourierHomeShellState extends State<CourierHomeShell> {
       bottomNavigationBar: FloatingPillNav(
         currentIndex: tabIndex,
         onTap: vm.setTab,
-        activeColor: CourierPalette.royalPurple,
         badgeColor: CourierPalette.gold,
         badgeTextColor: CourierPalette.goldInk,
         items: <FloatingPillNavItem>[

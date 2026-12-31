@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:p1_shared/p1_shared.dart';
-import '../printer/receipt_printer_gateway.dart';
 import '../theme/restaurant_theme.dart';
 import '../view_models/restaurant_view_model.dart';
 import 'widgets/thermal_receipt_preview_dialog.dart';

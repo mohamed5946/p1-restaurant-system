@@ -191,7 +191,8 @@ class _FakeCustomerCatalogGateway implements CustomerCatalogAndOrderGateway {
           MenuOptionGroupModel(
             id: 'grp_size',
             titleAr: 'الحجم',
-            type: 'radio',
+            isRadio: true,
+            badgeAr: 'إجباري · اختر 1',
             isRequired: true,
             minSelect: 1,
             maxSelect: 1,

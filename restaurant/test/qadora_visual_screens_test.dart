@@ -408,7 +408,7 @@ void main() {
     await tester.pumpWidget(RestaurantApp(viewModel: vm));
     await tester.pumpAndSettle();
 
-    await vm.login(phone: '01011223344', password: 'Password1', rememberMe: false);
+    await vm.login(phone: '01011223344', password: 'Password1');
     await tester.pumpAndSettle();
 
     // 03 Branch Operations

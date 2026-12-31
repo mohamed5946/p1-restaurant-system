@@ -291,7 +291,7 @@ class _ProductCatalogManagerTabState extends State<ProductCatalogManagerTab> {
 
         if (items.isEmpty)
           GuidedEmptyState(
-            icon: const Icon(Icons.add_photo_alternate_outlined),
+            icon: Icons.add_photo_alternate_outlined,
             titleAr: 'لم تتم إضافة منتجات في هذا التصنيف بعد',
             subtitleAr:
                 'أضف منتجات قدورة الحقيقية (كشري، طواجن، كريبات، بيتزا) بصورها وأسعارها ومجموعات الإضافات لتظهر للعملاء.',
