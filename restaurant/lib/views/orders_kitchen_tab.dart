@@ -716,9 +716,14 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
               borderRadius: BorderRadius.circular(18),
               border: Border.all(color: RestaurantBrand.cardBorder),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+            child: Wrap(
+              spacing: 14,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                 const Text(
                   'الفرع مفتوح',
                   style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
@@ -734,7 +739,11 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                             isOpen: next,
                           ),
                 ),
-                const SizedBox(width: 14),
+                  ],
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                 const Text(
                   'طباعة تلقائية',
                   style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
@@ -744,6 +753,8 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                   value: vm.spooler.autoPrintOnAccept,
                   semanticLabel: 'طباعة تلقائية',
                   onChanged: vm.spooler.setAutoPrintOnAccept,
+                ),
+                  ],
                 ),
               ],
             ),
@@ -1605,22 +1616,28 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: bold ? 14 : 12.5,
-              fontWeight: bold ? FontWeight.w900 : FontWeight.w600,
-              color: bold ? RestaurantBrand.ink : RestaurantBrand.mutedInk,
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: bold ? 14 : 12.5,
+                fontWeight: bold ? FontWeight.w900 : FontWeight.w600,
+                color: bold ? RestaurantBrand.ink : RestaurantBrand.mutedInk,
+              ),
             ),
           ),
-          Text(
-            P1Formatters.formatMoneyFullPiasters(
-              piasters,
-              alwaysShowCents: bold,
-            ),
-            style: TextStyle(
-              fontSize: bold ? 15 : 13,
-              fontWeight: bold ? FontWeight.w900 : FontWeight.w700,
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              P1Formatters.formatMoneyFullPiasters(
+                piasters,
+                alwaysShowCents: bold,
+              ),
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: bold ? 15 : 13,
+                fontWeight: bold ? FontWeight.w900 : FontWeight.w700,
+              ),
             ),
           ),
         ],

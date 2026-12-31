@@ -221,7 +221,10 @@ class CourierProfileTab extends StatelessWidget {
             builder: (context, _) {
               final count = viewModel.logger.entries.length;
               final errCount = viewModel.logger.errorCount;
-              return ListTile(
+              return Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+                child: ListTile(
                 key: const ValueKey<String>('profile_diagnostics_tile'),
                 leading: Container(
                   width: 40,
@@ -261,6 +264,7 @@ class CourierProfileTab extends StatelessWidget {
                     appTitleAr: 'قدورة — برنامج المندوب',
                   );
                 },
+                ),
               );
             },
           ),

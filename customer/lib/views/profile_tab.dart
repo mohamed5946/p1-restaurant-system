@@ -372,7 +372,9 @@ class ProfileTab extends StatelessWidget {
                         ],
                       ),
                       const Divider(height: 22),
-                      ListTile(
+                      Material(
+                        color: Colors.transparent,
+                        child: ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(
                           Icons.monitor_heart_outlined,
@@ -395,6 +397,7 @@ class ProfileTab extends StatelessWidget {
                           logger: vm.logger,
                           authGateway: vm.authGateway,
                           appTitleAr: 'قدورة — تطبيق العميل',
+                        ),
                         ),
                       ),
                     ],
