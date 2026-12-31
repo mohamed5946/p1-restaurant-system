@@ -66,6 +66,13 @@ android {
         }
     }
 
+    lint {
+        // AGP 9.3.1 lint crashes in image_picker_android's CommentDetector
+        // (NoSuchMethodError in JavaDocParser) during lintVitalAnalyzeRelease.
+        // Flutter analyze/tests still gate CI; revisit when AGP/plugin updates.
+        checkReleaseBuilds = false
+    }
+
     buildTypes {
         release {
             signingConfig = if (hasProductionReleaseKeystore) {

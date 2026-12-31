@@ -725,15 +725,19 @@ class _OrderTrackingCard extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'كود التسليم السري (4 أرقام)',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 12.8,
-                          fontWeight: FontWeight.w800,
+                      const Expanded(
+                        child: Text(
+                          'كود التسليم السري (4 أرقام)',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 12.8,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
-                      Container(
+                      const SizedBox(width: 12),
+                      Flexible(
+                        child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 9,
                           vertical: 3,
@@ -743,11 +747,12 @@ class _OrderTrackingCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(99),
                         ),
                         child: Text(
-                          'COD: ${P1Formatters.formatMoneyFullPiasters(order.totalPiasters)}',
-                          style: const TextStyle(
-                            color: FoodieColors.goldInk,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w900,
+                            'COD: ${P1Formatters.formatMoneyFullPiasters(order.totalPiasters)}',
+                            style: const TextStyle(
+                              color: FoodieColors.goldInk,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
                         ),
                       ),
@@ -1009,22 +1014,28 @@ class _OrderTrackingCard extends StatelessWidget {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'الإجمالي النقدي (COD)',
-                      style: TextStyle(
-                        fontSize: 13.2,
-                        fontWeight: FontWeight.w900,
+                    const Expanded(
+                      child: Text(
+                        'الإجمالي النقدي (COD)',
+                        style: TextStyle(
+                          fontSize: 13.2,
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
                     ),
-                    Text(
-                      P1Formatters.formatMoneyFullPiasters(
-                        order.totalPiasters,
-                        alwaysShowCents: true,
-                      ),
-                      style: const TextStyle(
-                        fontSize: 15.2,
-                        fontWeight: FontWeight.w900,
-                        color: FoodieColors.royalPurple,
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: Text(
+                        P1Formatters.formatMoneyFullPiasters(
+                          order.totalPiasters,
+                          alwaysShowCents: true,
+                        ),
+                        textAlign: TextAlign.end,
+                        style: const TextStyle(
+                          fontSize: 15.2,
+                          fontWeight: FontWeight.w900,
+                          color: FoodieColors.royalPurple,
+                        ),
                       ),
                     ),
                   ],
@@ -1043,19 +1054,25 @@ class _OrderTrackingCard extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(
-            P1Formatters.toWesternDigits(label),
-            style: const TextStyle(
-              fontSize: 12,
-              color: FoodieColors.textSecondary,
+          Expanded(
+            child: Text(
+              P1Formatters.toWesternDigits(label),
+              style: const TextStyle(
+                fontSize: 12,
+                color: FoodieColors.textSecondary,
+              ),
             ),
           ),
-          Text(
-            P1Formatters.formatMoneyFullPiasters(piasters),
-            style: TextStyle(
-              fontSize: 12.2,
-              fontWeight: FontWeight.w700,
-              color: highlight ? FoodieColors.emerald : FoodieColors.text,
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              P1Formatters.formatMoneyFullPiasters(piasters),
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: 12.2,
+                fontWeight: FontWeight.w700,
+                color: highlight ? FoodieColors.emerald : FoodieColors.text,
+              ),
             ),
           ),
         ],

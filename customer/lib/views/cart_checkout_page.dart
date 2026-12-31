@@ -1062,27 +1062,33 @@ class _CartCheckoutPageState extends State<CartCheckoutPage> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(
-            P1Formatters.toWesternDigits(label),
-            style: TextStyle(
-              fontSize: bold ? 14 : 12.5,
-              fontWeight: bold ? FontWeight.w900 : FontWeight.w600,
-              color: bold ? FoodieColors.text : FoodieColors.textSecondary,
+          Expanded(
+            child: Text(
+              P1Formatters.toWesternDigits(label),
+              style: TextStyle(
+                fontSize: bold ? 14 : 12.5,
+                fontWeight: bold ? FontWeight.w900 : FontWeight.w600,
+                color: bold ? FoodieColors.text : FoodieColors.textSecondary,
+              ),
             ),
           ),
-          Text(
-            freeLabel
-                ? 'مجاني'
-                : P1Formatters.formatMoneyFullPiasters(
-                    piasters,
-                    alwaysShowCents: bold,
-                  ),
-            style: TextStyle(
-              fontSize: bold ? 15.8 : 13,
-              fontWeight: bold ? FontWeight.w900 : FontWeight.w800,
-              color: highlight || freeLabel
-                  ? FoodieColors.emerald
-                  : (bold ? FoodieColors.royalPurple : FoodieColors.text),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              freeLabel
+                  ? 'مجاني'
+                  : P1Formatters.formatMoneyFullPiasters(
+                      piasters,
+                      alwaysShowCents: bold,
+                    ),
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: bold ? 15.8 : 13,
+                fontWeight: bold ? FontWeight.w900 : FontWeight.w800,
+                color: highlight || freeLabel
+                    ? FoodieColors.emerald
+                    : (bold ? FoodieColors.royalPurple : FoodieColors.text),
+              ),
             ),
           ),
         ],

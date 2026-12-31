@@ -150,16 +150,19 @@ class _HomeTabState extends State<HomeTab> {
                             children: [
                               Row(
                                 children: [
-                                  Text(
-                                    'قدورة · التوصيل إلى',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white.withValues(alpha: 0.8),
+                                  Flexible(
+                                    child: Text(
+                                      'قدورة · التوصيل إلى',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white.withValues(alpha: 0.8),
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 6),
-                                  Container(
+                                  Flexible(
+                                    child: Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 7,
                                       vertical: 2,
@@ -168,12 +171,13 @@ class _HomeTabState extends State<HomeTab> {
                                       color: FoodieColors.gold,
                                       borderRadius: BorderRadius.circular(99),
                                     ),
-                                    child: const Text(
-                                      'COD فقط',
-                                      style: TextStyle(
-                                        color: FoodieColors.goldInk,
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.w900,
+                                      child: const Text(
+                                        'COD فقط',
+                                        style: TextStyle(
+                                          color: FoodieColors.goldInk,
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w900,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -608,21 +612,27 @@ class _HomeTabState extends State<HomeTab> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'أقسام منيو قدورة',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w900,
+                        const Expanded(
+                          child: Text(
+                            'أقسام منيو قدورة',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
                         ),
-                        GestureDetector(
-                          onTap: widget.onOpenOffersTab,
-                          child: const Text(
-                            'كل الكوبونات',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
-                              color: FoodieColors.royalPurple,
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: GestureDetector(
+                            onTap: widget.onOpenOffersTab,
+                            child: const Text(
+                              'كل الكوبونات',
+                              textAlign: TextAlign.end,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: FoodieColors.royalPurple,
+                              ),
                             ),
                           ),
                         ),

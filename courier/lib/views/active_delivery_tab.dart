@@ -950,20 +950,26 @@ class ActiveDeliveryTab extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'الإجمالي المطلوب تحصيله نقدًا',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w900,
-                          color: CourierPalette.bodyInk,
+                      const Expanded(
+                        child: Text(
+                          'الإجمالي المطلوب تحصيله نقدًا',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w900,
+                            color: CourierPalette.bodyInk,
+                          ),
                         ),
                       ),
-                      Text(
-                        exactCodText,
-                        style: const TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w900,
-                          color: CourierPalette.royalPurple,
+                      const SizedBox(width: 12),
+                      Flexible(
+                        child: Text(
+                          exactCodText,
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w900,
+                            color: CourierPalette.royalPurple,
+                          ),
                         ),
                       ),
                     ],
