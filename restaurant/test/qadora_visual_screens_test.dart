@@ -1,8 +1,10 @@
 @Tags(<String>['golden-capture'])
 library;
 
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:p1_restaurant/main.dart';
 import 'package:p1_restaurant/printer/receipt_printer_gateway.dart';
@@ -381,7 +383,34 @@ class _VisualRestGateway implements BranchOperationsGateway, OwnerAdminGateway {
       throw UnimplementedError();
 }
 
+
+Future<void> _loadQadoraGoldenFonts() async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  Future<void> loadFamily(String family, String? path) async {
+    if (path == null || path.isEmpty) return;
+    final file = File(path);
+    if (!file.existsSync()) return;
+    final bytes = await file.readAsBytes();
+    final loader = FontLoader(family)
+      ..addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
+    await loader.load();
+  }
+
+  final arabicFont = Platform.environment['QADORA_TEST_FONT'];
+  for (final family in <String>['Roboto', 'sans-serif', 'Noto Sans Arabic', 'Ahem']) {
+    await loadFamily(family, arabicFont);
+  }
+  final flutterRoot = Platform.environment['FLUTTER_ROOT'];
+  await loadFamily(
+    'MaterialIcons',
+    flutterRoot == null
+        ? null
+        : '$flutterRoot/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  );
+}
+
 void main() {
+  setUpAll(_loadQadoraGoldenFonts);
   testWidgets('Capture 03 Branch Operations and 02 Owner Dashboard screens', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;

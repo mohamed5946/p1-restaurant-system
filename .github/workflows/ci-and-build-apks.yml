@@ -143,8 +143,12 @@ jobs:
 
       - name: Render visual golden screenshots
         working-directory: ${{ matrix.app }}
+        env:
+          QADORA_TEST_FONT: /tmp/NotoSansArabic.ttf
         run: |
           if [ -f "test/qadora_visual_screens_test.dart" ]; then
+            curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansarabic/NotoSansArabic%5Bwdth%2Cwght%5D.ttf" -o "$QADORA_TEST_FONT"
+            echo "63111b5b2e074dd48cc67692e0a2726d86ee94c1c37fe8598257b7b4e87e869e  $QADORA_TEST_FONT" | sha256sum -c -
             flutter test --update-goldens test/qadora_visual_screens_test.dart
           fi
 

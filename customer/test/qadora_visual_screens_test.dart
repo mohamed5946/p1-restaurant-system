@@ -1,7 +1,11 @@
 @Tags(<String>['golden-capture'])
 library;
 
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:p1_customer/main.dart';
 import 'package:p1_customer/view_models/customer_view_model.dart';
@@ -231,7 +235,34 @@ class _VisualCustGateway implements CustomerCatalogAndOrderGateway {
   Future<void> markNotificationsRead() async {}
 }
 
+
+Future<void> _loadQadoraGoldenFonts() async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  Future<void> loadFamily(String family, String? path) async {
+    if (path == null || path.isEmpty) return;
+    final file = File(path);
+    if (!file.existsSync()) return;
+    final bytes = await file.readAsBytes();
+    final loader = FontLoader(family)
+      ..addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
+    await loader.load();
+  }
+
+  final arabicFont = Platform.environment['QADORA_TEST_FONT'];
+  for (final family in <String>['Roboto', 'sans-serif', 'Noto Sans Arabic', 'Ahem']) {
+    await loadFamily(family, arabicFont);
+  }
+  final flutterRoot = Platform.environment['FLUTTER_ROOT'];
+  await loadFamily(
+    'MaterialIcons',
+    flutterRoot == null
+        ? null
+        : '$flutterRoot/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  );
+}
+
 void main() {
+  setUpAll(_loadQadoraGoldenFonts);
   testWidgets('Capture 06 Customer Menu, 05 Cart Checkout, and 04 Customer 5-Stage Tracking', (tester) async {
     tester.view.physicalSize = const Size(430, 960);
     tester.view.devicePixelRatio = 1.0;

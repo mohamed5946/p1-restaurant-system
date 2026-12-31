@@ -1,7 +1,11 @@
 @Tags(<String>['golden-capture'])
 library;
 
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:p1_courier/main.dart';
 import 'package:p1_courier/services/courier_location_service.dart';
@@ -142,7 +146,34 @@ class _VisualCourierGateway implements CourierOperationsGateway {
   Future<CourierCashSummaryModel> submitSettlement({String notes = ''}) => throw UnimplementedError();
 }
 
+
+Future<void> _loadQadoraGoldenFonts() async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  Future<void> loadFamily(String family, String? path) async {
+    if (path == null || path.isEmpty) return;
+    final file = File(path);
+    if (!file.existsSync()) return;
+    final bytes = await file.readAsBytes();
+    final loader = FontLoader(family)
+      ..addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
+    await loader.load();
+  }
+
+  final arabicFont = Platform.environment['QADORA_TEST_FONT'];
+  for (final family in <String>['Roboto', 'sans-serif', 'Noto Sans Arabic', 'Ahem']) {
+    await loadFamily(family, arabicFont);
+  }
+  final flutterRoot = Platform.environment['FLUTTER_ROOT'];
+  await loadFamily(
+    'MaterialIcons',
+    flutterRoot == null
+        ? null
+        : '$flutterRoot/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  );
+}
+
 void main() {
+  setUpAll(_loadQadoraGoldenFonts);
   testWidgets('Capture 01 Courier Active Delivery screen', (tester) async {
     tester.view.physicalSize = const Size(430, 960);
     tester.view.devicePixelRatio = 1.0;
