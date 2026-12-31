@@ -2,17 +2,60 @@ name: CI Tests & Build arm64 APKs
 
 on:
   workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'Compiled-in HTTPS Server URL (P1_API_URL)'
+        required: false
+        default: 'https://p1-restaurant-api.ma4670156.workers.dev'
+      publish_release:
+        description: 'Publish signed APKs to GitHub Release (requires explicit approval)'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      release_tag:
+        description: 'Release tag when publish_release is true'
+        required: false
+        default: 'v1.1.0'
   push:
     branches:
       - main
+      - 'qadora-*'
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  P1_API_URL: ${{ inputs.api_url || 'https://p1-restaurant-api.ma4670156.workers.dev' }}
 
 jobs:
-  server-tests:
-    name: Server Automated Tests (SOLID + Routing + Pricing + Security)
+  validate-api-url:
+    name: Enforce Complete HTTPS P1_API_URL
     runs-on: ubuntu-latest
+    steps:
+      - name: Fail build if P1_API_URL is empty, non-HTTPS, or missing full domain
+        run: |
+          URL="${P1_API_URL}"
+          if [ -z "$URL" ]; then
+            echo "ERROR: P1_API_URL is empty!"
+            exit 1
+          fi
+          if ! echo "$URL" | grep -Eq '^https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(/.*)?$'; then
+            echo "ERROR: P1_API_URL must be a complete HTTPS URL! Got: $URL"
+            exit 1
+          fi
+          if echo "$URL" | grep -Eq '^https://[^.]+\.workers\.dev(/.*)?$'; then
+            echo "ERROR: P1_API_URL is missing the Cloudflare account subdomain (.ma4670156.workers.dev)!"
+            exit 1
+          fi
+          echo "Validated P1_API_URL shape successfully."
+
+  server-tests:
+    name: Server Automated Tests (Qadora + Routing + Race + Security)
+    runs-on: ubuntu-latest
+    needs: [validate-api-url]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,6 +72,7 @@ jobs:
   shared-tests:
     name: Shared Package Analyze & Tests
     runs-on: ubuntu-latest
+    needs: [validate-api-url]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -52,39 +96,20 @@ jobs:
         working-directory: shared
         run: flutter test
 
-  prepare-release:
-    name: Prepare GitHub Release Tag v1.0.0
+  build-apps:
+    name: Test, Screenshots & Build ${{ matrix.app }} (arm64-v8a)
     runs-on: ubuntu-latest
     needs: [server-tests, shared-tests]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Ensure Release v1.0.0 exists
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if ! gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release create v1.0.0 \
-              --target "${{ github.sha }}" \
-              --title "p1 Restaurant System v1.0.0 (arm64-v8a)" \
-              --notes "p1 Restaurant System — Android arm64-v8a Release APKs (Customer, Restaurant/Branch+Admin, Courier)"
-          fi
-
-  build-apps:
-    name: Test, Build & Release ${{ matrix.app }} (arm64-v8a)
-    runs-on: ubuntu-latest
-    needs: [prepare-release]
     strategy:
       fail-fast: false
       matrix:
         include:
           - app: customer
-            apk_name: p1-customer-arm64.apk
+            apk_name: qadora-customer-arm64.apk
           - app: restaurant
-            apk_name: p1-restaurant-arm64.apk
+            apk_name: qadora-restaurant-arm64.apk
           - app: courier
-            apk_name: p1-courier-arm64.apk
+            apk_name: qadora-courier-arm64.apk
 
     steps:
       - name: Checkout
@@ -114,16 +139,35 @@ jobs:
 
       - name: Run automated tests
         working-directory: ${{ matrix.app }}
-        run: flutter test
+        run: flutter test --exclude-tags=golden-capture
 
-      - name: Build arm64-v8a release APK
+      - name: Render visual golden screenshots
         working-directory: ${{ matrix.app }}
-        run: flutter build apk --release --target-platform android-arm64 --split-per-abi
+        run: |
+          if [ -f "test/qadora_visual_screens_test.dart" ]; then
+            flutter test --update-goldens test/qadora_visual_screens_test.dart
+          fi
 
-      - name: Verify APK contains ONLY arm64-v8a native ABI & upload to Release v1.0.0
+      - name: Upload rendered screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qadora-screenshots-${{ matrix.app }}
+          path: ${{ matrix.app }}/test/goldens/*.png
+          if-no-files-found: ignore
+
+      - name: Build arm64-v8a release APK with pinned P1_API_URL
         working-directory: ${{ matrix.app }}
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          QADORA_REQUIRE_RELEASE_SIGNING: ${{ inputs.publish_release == 'true' && 'true' || 'false' }}
+        run: |
+          flutter build apk --release \
+            --target-platform android-arm64 \
+            --split-per-abi \
+            --dart-define=P1_API_URL="${P1_API_URL}"
+
+      - name: Verify APK contains ONLY arm64-v8a native ABI
+        working-directory: ${{ matrix.app }}
         run: |
           APK_PATH="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
           test -f "$APK_PATH"
@@ -136,23 +180,25 @@ jobs:
           cd ..
           sha256sum "${{ matrix.apk_name }}" > "${{ matrix.apk_name }}.sha256"
           ls -lh "${{ matrix.apk_name }}"
-          cat "${{ matrix.apk_name }}.sha256"
-          gh release upload v1.0.0 "${{ matrix.apk_name }}" "${{ matrix.apk_name }}.sha256" --clobber
 
-  verify-release:
-    name: Verify Published Release Assets
-    runs-on: ubuntu-latest
-    needs: [build-apps]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.apk_name }}
+          path: |
+            ${{ matrix.apk_name }}
+            ${{ matrix.apk_name }}.sha256
 
-      - name: Verify all 3 arm64-v8a APKs are attached and published
+      - name: Publish APK to GitHub Release (ONLY on explicit publish_release dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == 'true' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view v1.0.0 --json tagName,isDraft,assets
-          ASSETS=$(gh release view v1.0.0 --json assets --jq '.assets[].name')
-          echo "$ASSETS" | grep -Fx "p1-customer-arm64.apk"
-          echo "$ASSETS" | grep -Fx "p1-restaurant-arm64.apk"
-          echo "$ASSETS" | grep -Fx "p1-courier-arm64.apk"
+          TAG="${{ inputs.release_tag || 'v1.1.0' }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "Qadora System $TAG (arm64-v8a)" \
+              --notes "Qadora Restaurant System — Android arm64-v8a Release APKs"
+          fi
+          gh release upload "$TAG" "${{ matrix.apk_name }}" "${{ matrix.apk_name }}.sha256" --clobber

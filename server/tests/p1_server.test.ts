@@ -4,26 +4,50 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import type { R2BucketLike } from '../src/adapters/media_storage_adapters.ts';
 import { NodeSqliteAdapter } from '../src/adapters/node_sqlite_adapter.ts';
 import { createApp } from '../src/app.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const initSql = fs.readFileSync(path.join(__dirname, '../migrations/0001_init.sql'), 'utf8');
 const seedSql = fs.readFileSync(path.join(__dirname, '../migrations/0002_seed.sql'), 'utf8');
+const upgradeSql = fs.readFileSync(
+  path.join(__dirname, '../migrations/0003_qadora_production_upgrade.sql'),
+  'utf8',
+);
 
-async function createTestHarness() {
+async function createQadoraHarness(opts?: {
+  demoOtpHint?: boolean;
+  allowDemoSeed?: boolean;
+  enforceSensitiveOtp?: boolean;
+  ownerBootstrapSecret?: string;
+  mediaBucket?: R2BucketLike;
+  seedTestVoucher?: boolean;
+}) {
   const db = new NodeSqliteAdapter(':memory:');
   await db.execScript(initSql);
   await db.execScript(seedSql);
+  await db.execScript(upgradeSql);
+  if (opts?.seedTestVoucher !== false) {
+    await db.execute(
+      `INSERT INTO vouchers (
+         code, badge_ar, title_ar, subtitle_ar, discount_type, discount_value,
+         min_subtotal_piasters, max_discount_piasters, is_active
+       ) VALUES ('TEST15', '15%', 'Test-only voucher', 'Automated test fixture', 'percent', 15, 20000, 10000, 1)`,
+      [],
+    );
+  }
 
-  const randomSecret = `test_secret_${crypto.randomUUID()}_${crypto.randomUUID()}`;
   const app = createApp(db, {
-    jwtSecret: randomSecret,
+    jwtSecret: `qadora_secret_${crypto.randomUUID()}_${crypto.randomUUID()}`,
     slaAcceptSeconds: 180,
     autoTransferSeconds: 300,
-    demoOtpHint: true,
+    demoOtpHint: opts?.demoOtpHint ?? true,
+    allowDemoSeed: opts?.allowDemoSeed ?? false,
+    enforceSensitiveOtp: opts?.enforceSensitiveOtp ?? true,
+    ownerBootstrapSecret: opts?.ownerBootstrapSecret ?? 'Bootstrap@Qadora#2026',
     allowedOrigin: '*',
-    seedPasscodePrefix: 'TestPass',
+    mediaBucket: opts?.mediaBucket,
   });
 
   async function request(
@@ -37,9 +61,7 @@ async function createTestHarness() {
       rawBytes?: Uint8Array;
     } = {},
   ) {
-    const headers: Record<string, string> = {
-      ...(options.headers ?? {}),
-    };
+    const headers: Record<string, string> = { ...(options.headers ?? {}) };
     if (options.token) {
       headers['Authorization'] = `Bearer ${options.token}`;
     }
@@ -51,420 +73,734 @@ async function createTestHarness() {
       bodyInit = JSON.stringify(options.body);
     }
 
-    const req = new Request(`https://p1.example.com${urlPath}`, {
+    const req = new Request(`https://p1-restaurant-api.ma4670156.workers.dev${urlPath}`, {
       method,
       headers,
       body: bodyInit,
     });
-    const res = await app.handle(req, options.nowMs ?? 1_766_710_000_000);
-    const json = (await res.json()) as Record<string, unknown>;
-    return { status: res.status, json };
+    const res = await app.handle(req, options.nowMs ?? 1_767_200_000_000);
+    const contentType = res.headers.get('Content-Type') ?? '';
+    let json: Record<string, unknown> = {};
+    let bytes: Uint8Array | null = null;
+    if (res.status !== 204 && res.status !== 304) {
+      if (contentType.includes('application/json')) {
+        json = (await res.json()) as Record<string, unknown>;
+      } else {
+        bytes = new Uint8Array(await res.arrayBuffer());
+      }
+    }
+    return { status: res.status, headers: res.headers, json, bytes };
   }
 
   return { db, request };
 }
 
-test('1. Deterministic Branch Routing: GPS proximity, closed/overload/sold-out fallback, manual override & zone fallback', async () => {
-  const { request } = await createTestHarness();
+// Valid 12+ byte minimal WebP header (RIFF....WEBP)
+const VALID_WEBP_BYTES = new Uint8Array([
+  0x52, 0x49, 0x46, 0x46, 0x14, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+  0x08, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x01, 0x00,
+]);
 
-  // Login Owner & Nasr Branch Staff
-  const ownerLogin = await request('POST', '/api/v1/auth/login', {
-    body: { phone: '01000000001', password: 'TestPass@Owner1' },
-  });
-  assert.equal(ownerLogin.status, 200);
-  const ownerToken = String(ownerLogin.json.token);
-
-  // A) Customer GPS in Nasr City (Abbas El Akkad: 30.0630, 31.3360) -> routes to br_nasr
-  const r1 = await request('POST', '/api/v1/routing/resolve', {
-    body: { lat: 30.063, lng: 31.336 },
-  });
-  assert.equal(r1.status, 200);
-  assert.equal((r1.json.selectedBranch as Record<string, unknown>).id, 'br_nasr');
-  assert.equal(r1.json.routedAutomatically, true);
-
-  // B) GPS denied -> Customer types area "الكوربة، مصر الجديدة" -> matches Heliopolis zone!
-  const rZone = await request('POST', '/api/v1/routing/resolve', {
-    body: { area: 'الكوربة', street: 'شارع بغداد مصر الجديدة' },
-  });
-  assert.equal(rZone.status, 200);
-  assert.equal((rZone.json.selectedBranch as Record<string, unknown>).id, 'br_helio');
-
-  // C) Close Nasr City branch -> Nasr City GPS automatically falls back to Heliopolis with clear reason!
-  const closeNasr = await request('PATCH', '/api/v1/branches/br_nasr/status', {
-    token: ownerToken,
-    body: { isOpen: false },
-  });
-  assert.equal(closeNasr.status, 200);
-
-  const rFallbackClosed = await request('POST', '/api/v1/routing/resolve', {
-    body: { lat: 30.063, lng: 31.336 },
-  });
-  assert.equal(rFallbackClosed.status, 200);
-  assert.equal((rFallbackClosed.json.selectedBranch as Record<string, unknown>).id, 'br_helio');
-  assert.match(String(rFallbackClosed.json.routingReasonAr), /التحويل التلقائي/);
-
-  // Reopen Nasr City, mark 'double-classic' SOLD OUT in Nasr City -> order requiring 'double-classic' routes to Heliopolis!
-  await request('PATCH', '/api/v1/branches/br_nasr/status', {
-    token: ownerToken,
-    body: { isOpen: true },
-  });
-  await request('PATCH', '/api/v1/branches/br_nasr/items/double-classic', {
-    token: ownerToken,
-    body: { isAvailable: false },
+test('1. Production Zero-Demo Policy, Owner Bootstrap, Server-Enforced 6-Digit OTP, Qadora Categories & Media Storage (SQL + R2)', async () => {
+  // Verify production mode has ZERO demo accounts, ZERO grill items, and ZERO demoOtpHint leak
+  const prod = await createQadoraHarness({
+    demoOtpHint: false,
+    allowDemoSeed: false,
+    enforceSensitiveOtp: true,
+    ownerBootstrapSecret: 'ProdBootstrap#Secret99',
+    seedTestVoucher: false,
   });
 
-  const rSoldOutFallback = await request('POST', '/api/v1/routing/resolve', {
+  const demoLoginAttempt = await prod.request('POST', '/api/v1/auth/login', {
+    body: { phone: '01000000001', password: 'Golden@Owner1' },
+  });
+  assert.equal(demoLoginAttempt.status, 401);
+
+  const catsRes = await prod.request('GET', '/api/v1/categories');
+  assert.equal(catsRes.status, 200);
+  const catIds = (catsRes.json.categories as Array<Record<string, unknown>>).map((c) => c.id);
+  assert.deepEqual(catIds, ['koshary', 'tagine', 'crepe', 'pizza']);
+
+  const seededVouchers = await prod.db.queryAll('SELECT code FROM vouchers');
+  assert.equal(seededVouchers.length, 0);
+
+  const branchesInitial = await prod.request('GET', '/api/v1/branches');
+  assert.equal(branchesInitial.status, 200);
+  assert.equal((branchesInitial.json.branches as unknown[]).length, 0);
+
+  // OTP in production mode must NEVER expose demoCode
+  const prodOtp = await prod.request('POST', '/api/v1/auth/otp/request', {
+    body: { phone: '01099887766', purpose: 'identity_verify' },
+  });
+  assert.equal(prodOtp.status, 200);
+  assert.equal(prodOtp.json.demoCode, undefined);
+
+  // Bootstrap first real Owner with wrong secret -> 403, then right secret -> 201
+  const badBoot = await prod.request('POST', '/api/v1/auth/bootstrap-owner', {
     body: {
-      lat: 30.063,
-      lng: 31.336,
-      items: [{ itemId: 'double-classic', qty: 1 }],
+      name: 'محمد السيد',
+      phone: '01011223344',
+      password: 'OwnerStrongPassword1',
+      bootstrapSecret: 'wrong-secret',
     },
   });
-  assert.equal(rSoldOutFallback.status, 200);
-  assert.equal((rSoldOutFallback.json.selectedBranch as Record<string, unknown>).id, 'br_helio');
+  assert.equal(badBoot.status, 403);
 
-  // Manual selection of Nasr City while 'double-classic' is sold out must be rejected deterministically
-  const rManualInvalid = await request('POST', '/api/v1/routing/resolve', {
+  const okBoot = await prod.request('POST', '/api/v1/auth/bootstrap-owner', {
     body: {
-      lat: 30.063,
-      lng: 31.336,
-      manualBranchId: 'br_nasr',
-      items: [{ itemId: 'double-classic', qty: 1 }],
+      name: 'محمد السيد',
+      phone: '01011223344',
+      password: 'OwnerStrongPassword1',
+      bootstrapSecret: 'ProdBootstrap#Secret99',
     },
   });
-  assert.equal(rManualInvalid.status, 422);
+  assert.equal(okBoot.status, 201);
+
+  // Second bootstrap call is permanently blocked once an Owner exists (409)
+  const duplicateBoot = await prod.request('POST', '/api/v1/auth/bootstrap-owner', {
+    body: {
+      name: 'شخص آخر',
+      phone: '01055667788',
+      password: 'OwnerStrongPassword2',
+      bootstrapSecret: 'ProdBootstrap#Secret99',
+    },
+  });
+  assert.equal(duplicateBoot.status, 409);
+
+  // Test server-enforced 6-digit OTP when verified window has expired (+45 min)
+  const ownerToken = String(okBoot.json.token);
+  const expiredNow = 1_767_200_000_000 + 45 * 60 * 1000;
+  const unverifiedCreateBranch = await prod.request('POST', '/api/v1/branches', {
+    token: ownerToken,
+    nowMs: expiredNow,
+    body: {
+      nameAr: 'قدورة — الفرع الرئيسي',
+      addressAr: 'حدائق أكتوبر، الجيزة',
+      lat: 29.938,
+      lng: 31.045,
+      zones: ['حدائق أكتوبر'],
+      deliveryFeePiasters: 2000,
+    },
+  });
+  assert.equal(unverifiedCreateBranch.status, 403);
+  assert.equal(unverifiedCreateBranch.json.code, 'OTP_VERIFICATION_REQUIRED');
+
+  // Test R2 Media Storage binding adapter + WebP upload & ETag 304 serving
+  const r2Memory = new Map<string, { bytes: Uint8Array; contentType?: string }>();
+  const mockR2: R2BucketLike = {
+    async put(key, val, options) {
+      const bytes = val instanceof Uint8Array ? val : new Uint8Array(val);
+      r2Memory.set(key, { bytes, contentType: options?.httpMetadata?.contentType });
+    },
+    async get(key) {
+      const found = r2Memory.get(key);
+      if (!found) return null;
+      return {
+        httpMetadata: { contentType: found.contentType },
+        async arrayBuffer() {
+          return found.bytes.buffer.slice(
+            found.bytes.byteOffset,
+            found.bytes.byteOffset + found.bytes.byteLength,
+          );
+        },
+      };
+    },
+  };
+
+  const r2Harness = await createQadoraHarness({ mediaBucket: mockR2 });
+  const r2Owner = await r2Harness.request('POST', '/api/v1/auth/bootstrap-owner', {
+    body: {
+      name: 'مدير قدورة',
+      phone: '01011112222',
+      password: 'StrongPassword99',
+      bootstrapSecret: 'Bootstrap@Qadora#2026',
+    },
+  });
+  const r2Token = String(r2Owner.json.token);
+
+  const uploadRes = await r2Harness.request('POST', '/api/v1/media/upload', {
+    token: r2Token,
+    headers: { 'Content-Type': 'image/webp' },
+    rawBytes: VALID_WEBP_BYTES,
+  });
+  assert.equal(uploadRes.status, 201);
+  assert.equal(uploadRes.json.detectedMime, 'image/webp');
+  assert.equal(r2Memory.size, 1);
+
+  const relPath = String(uploadRes.json.relativePath);
+  const fetchImg = await r2Harness.request('GET', relPath);
+  assert.equal(fetchImg.status, 200);
+  assert.equal(fetchImg.bytes?.byteLength, VALID_WEBP_BYTES.byteLength);
+  const etag = fetchImg.headers.get('ETag') ?? '';
+  assert.ok(etag.length > 2);
+
+  const cachedImg = await r2Harness.request('GET', relPath, {
+    headers: { 'If-None-Match': etag },
+  });
+  assert.equal(cachedImg.status, 304);
 });
 
-test('2. Full End-to-End Lifecycle: Customer -> Branch Accept & Receipt -> Ready -> Courier Single-Order & 4-Digit PIN -> Phone Redaction & Cash Settlement', async () => {
-  const { request } = await createTestHarness();
+test('2. Full Manager Product & Option Groups CRUD (minSelect/maxSelect, Branch Choice Availability, Snapshot Immutability & ETag)', async () => {
+  const { request } = await createQadoraHarness();
+  const t0 = 1_767_200_000_000;
 
-  // Register a fresh customer & fresh courier
-  const custReg = await request('POST', '/api/v1/auth/register', {
+  const ownerBoot = await request('POST', '/api/v1/auth/bootstrap-owner', {
+    nowMs: t0,
     body: {
-      name: 'ياسين طارق عبد العزيز',
-      phone: '01123456789',
-      password: 'CustPass123',
+      name: 'مدير قدورة العام',
+      phone: '01010101010',
+      password: 'Qadora@Owner2026',
+      bootstrapSecret: 'Bootstrap@Qadora#2026',
+    },
+  });
+  const ownerToken = String(ownerBoot.json.token);
+
+  // Create 2 branches + branch staff
+  const br1Res = await request('POST', '/api/v1/branches', {
+    token: ownerToken,
+    nowMs: t0,
+    body: {
+      id: 'br_october',
+      nameAr: 'قدورة — فرع حدائق أكتوبر',
+      addressAr: 'شارع النوادي، حدائق أكتوبر',
+      lat: 29.9381,
+      lng: 31.0452,
+      zones: ['حدائق أكتوبر', 'حي الأشجار'],
+      deliveryFeePiasters: 2000,
+    },
+  });
+  assert.equal(br1Res.status, 201);
+
+  const staffRes = await request('POST', '/api/v1/admin/staff', {
+    token: ownerToken,
+    nowMs: t0,
+    body: {
+      name: 'مسؤول فرع أكتوبر',
+      phone: '01111112222',
+      password: 'BranchStaff@1',
+      role: 'branch_staff',
+      branchId: 'br_october',
+    },
+  });
+  assert.equal(staffRes.status, 201);
+
+  const branchLogin = await request('POST', '/api/v1/auth/login', {
+    nowMs: t0,
+    body: { phone: '01111112222', password: 'BranchStaff@1' },
+  });
+  const branchToken = String(branchLogin.json.token);
+
+  // Manager adds a new category (إضافات ومشروبات)
+  const addCat = await request('POST', '/api/v1/admin/categories', {
+    token: ownerToken,
+    nowMs: t0,
+    body: {
+      id: 'addons_drinks',
+      nameAr: 'إضافات ومشروبات',
+      nameEn: 'Sides & Drinks',
+      iconKey: 'drinks',
+      tintHex: '#5E2299',
+    },
+  });
+  assert.equal(addCat.status, 201);
+
+  // Upload product WebP image (SQL storage backend)
+  const imgUp = await request('POST', '/api/v1/media/upload', {
+    token: ownerToken,
+    nowMs: t0,
+    headers: { 'Content-Type': 'image/webp' },
+    rawBytes: VALID_WEBP_BYTES,
+  });
+  assert.equal(imgUp.status, 201);
+  const imageUrl = String(imgUp.json.imageUrl);
+
+  // Manager creates full Koshary product with required group (min:1, max:1) and optional group (min:0, max:2)
+  const createItemRes = await request('POST', '/api/v1/admin/menu-items', {
+    token: ownerToken,
+    nowMs: t0,
+    body: {
+      categoryId: 'koshary',
+      nameAr: 'علبة كشري قدورة المميزة',
+      nameEn: 'Qadora Special Koshary',
+      descriptionAr: 'مكرونة وأرز وعدس بجبة وحمص وبصل مقرمش بصلصة قدورة',
+      ingredientsAr: 'أرز، عدس، مكرونة، حمص، تقليه، صلصة، دقة',
+      basePricePiasters: 5500,
+      prepMinutes: 10,
+      calories: 520,
+      imageUrl,
+      options: [
+        {
+          id: 'box_size',
+          titleAr: 'حجم العلبة',
+          isRequired: true,
+          minSelect: 1,
+          maxSelect: 1,
+          sortOrder: 1,
+          choices: [
+            { id: 'sz_med', nameAr: 'وسط', deltaPiasters: 0, sortOrder: 1 },
+            { id: 'sz_lrg', nameAr: 'كبير', deltaPiasters: 1500, sortOrder: 2 },
+          ],
+        },
+        {
+          id: 'extra_toppings',
+          titleAr: 'إضافات الكشري',
+          isRequired: false,
+          minSelect: 0,
+          maxSelect: 2,
+          sortOrder: 2,
+          choices: [
+            { id: 'ex_onion', nameAr: 'تقلية إضافية', deltaPiasters: 1000, sortOrder: 1 },
+            { id: 'ex_hummus', nameAr: 'حمص إضافي', deltaPiasters: 1000, sortOrder: 2 },
+            { id: 'ex_sauce', nameAr: 'علبة صلصة حارة', deltaPiasters: 500, sortOrder: 3 },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(createItemRes.status, 201);
+  const itemId = String(createItemRes.json.itemId);
+
+  // Check menu ETag 304 behavior & immediate invalidation on branch choice toggle
+  const menuRes1 = await request('GET', '/api/v1/menu?branchId=br_october', { nowMs: t0 });
+  assert.equal(menuRes1.status, 200);
+  const menuEtag1 = menuRes1.headers.get('ETag') ?? '';
+  assert.ok(menuEtag1.length > 0);
+
+  const menuCached = await request('GET', '/api/v1/menu?branchId=br_october', {
+    nowMs: t0,
+    headers: { 'If-None-Match': menuEtag1 },
+  });
+  assert.equal(menuCached.status, 304);
+
+  // Register customer
+  const custReg = await request('POST', '/api/v1/auth/register', {
+    nowMs: t0,
+    body: {
+      name: 'عميل قدورة',
+      phone: '01222223333',
+      password: 'Customer@123',
       role: 'customer',
     },
   });
-  assert.equal(custReg.status, 201);
   const custToken = String(custReg.json.token);
 
-  const courierReg = await request('POST', '/api/v1/auth/register', {
+  // Violating minSelect (missing required box_size) -> rejected 400!
+  const missingReq = await request('POST', '/api/v1/orders', {
+    token: custToken,
+    nowMs: t0,
+    headers: { 'Idempotency-Key': 'idem-min-fail' },
     body: {
-      name: 'إبراهيم فتحي الدسوقي',
-      phone: '01234567890',
-      password: 'CourPass123',
-      role: 'courier',
+      area: 'حدائق أكتوبر',
+      street: 'شارع النوادي عمارة 7',
+      items: [{ itemId, qty: 1, selectedOptions: ['ex_onion'] }],
     },
   });
-  assert.equal(courierReg.status, 201);
-  const courierToken = String(courierReg.json.token);
+  assert.equal(missingReq.status, 400);
 
-  const nasrLogin = await request('POST', '/api/v1/auth/login', {
-    body: { phone: '01000000002', password: 'TestPass@Branch1' },
-  });
-  assert.equal(nasrLogin.status, 200);
-  const nasrToken = String(nasrLogin.json.token);
-
-  // Customer places order with tampered fake price fields -> server ignores fake prices and computes exact piasters!
-  // 2x double-classic (base 16500) + combo (+7500) + extra-cheddar (+2500) = 26500 * 2 = 53000 piasters
-  // SAVE15 voucher (15% off >= 30000) => floor(53000 * 15 / 100) = 7950 discount
-  // Delivery fee = 2500 piasters -> Total = 53000 - 7950 + 2500 = 47550 piasters!
-  const orderPayload = {
-    lat: 30.0628,
-    lng: 31.3359,
-    label: 'البيت',
-    area: 'مدينة نصر',
-    street: 'شارع عباس العقاد عمارة 14',
-    voucherCode: 'SAVE15',
-    customerNote: 'بدون مخلل لو سمحت',
-    unitPricePiasters: 1, // malicious client attempt
-    totalPiasters: 1, // malicious client attempt
-    items: [
-      {
-        itemId: 'double-classic',
-        qty: 2,
-        selectedOptions: ['combo', 'extra-cheddar'],
-      },
-    ],
-  };
-
-  const createdRes = await request('POST', '/api/v1/orders', {
+  // Violating maxSelect (picking 3 toppings when maxSelect = 2) -> rejected 400!
+  const overMax = await request('POST', '/api/v1/orders', {
     token: custToken,
-    headers: { 'Idempotency-Key': 'idem-order-001' },
-    body: orderPayload,
+    nowMs: t0,
+    headers: { 'Idempotency-Key': 'idem-max-fail' },
+    body: {
+      area: 'حدائق أكتوبر',
+      street: 'شارع النوادي عمارة 7',
+      items: [
+        {
+          itemId,
+          qty: 1,
+          selectedOptions: ['sz_lrg', 'ex_onion', 'ex_hummus', 'ex_sauce'],
+        },
+      ],
+    },
   });
-  assert.equal(createdRes.status, 201);
-  assert.equal(createdRes.json.deduplicated, false);
+  assert.equal(overMax.status, 400);
 
-  const order1 = createdRes.json.order as Record<string, unknown>;
-  const order1Id = String(order1.id);
-  const deliveryPin = String(order1.delivery_pin);
-  assert.match(deliveryPin, /^\d{4}$/);
-  assert.equal(order1.branch_id, 'br_nasr');
-  assert.equal(order1.subtotal_piasters, 53000);
-  assert.equal(order1.discount_piasters, 7950);
-  assert.equal(order1.delivery_fee_piasters, 2500);
-  assert.equal(order1.total_piasters, 47550);
+  // Branch disables 'ex_hummus' add-on in br_october -> ordering with 'ex_hummus' is rejected 400!
+  const disableChoice = await request(
+    'PATCH',
+    `/api/v1/branches/br_october/items/${itemId}/choices/ex_hummus`,
+    {
+      token: branchToken,
+      nowMs: t0,
+      body: { isAvailable: false },
+    },
+  );
+  assert.equal(disableChoice.status, 200);
 
-  // Retry identical Idempotency-Key -> deduplicated = true, same order ID, no double charge!
-  const retryRes = await request('POST', '/api/v1/orders', {
+  const orderDisabledChoice = await request('POST', '/api/v1/orders', {
     token: custToken,
-    headers: { 'Idempotency-Key': 'idem-order-001' },
-    body: orderPayload,
+    nowMs: t0,
+    headers: { 'Idempotency-Key': 'idem-choice-off' },
+    body: {
+      area: 'حدائق أكتوبر',
+      street: 'شارع النوادي عمارة 7',
+      items: [{ itemId, qty: 1, selectedOptions: ['sz_lrg', 'ex_hummus'] }],
+    },
   });
-  assert.equal(retryRes.status, 200);
-  assert.equal(retryRes.json.deduplicated, true);
-  assert.equal((retryRes.json.order as Record<string, unknown>).id, order1Id);
+  assert.equal(orderDisabledChoice.status, 400);
 
-  // Spent voucher SAVE15 cannot be reused on a second order
-  const reuseVoucherRes = await request('POST', '/api/v1/orders', {
+  // Valid order with sz_lrg (+1500) + ex_onion (+1000) + per-item note -> unit = 5500 + 2500 = 8000, delivery = 2000 -> total = 10000
+  const validOrder = await request('POST', '/api/v1/orders', {
     token: custToken,
-    headers: { 'Idempotency-Key': 'idem-order-002' },
-    body: orderPayload,
+    nowMs: t0,
+    headers: { 'Idempotency-Key': 'idem-valid-snap' },
+    body: {
+      label: 'البيت',
+      area: 'حدائق أكتوبر',
+      street: 'شارع النوادي عمارة 7 شقة 4',
+      landmark: 'أمام المسجد الكبير',
+      customerNote: 'رن الجرس مرة واحدة',
+      items: [
+        {
+          itemId,
+          qty: 2,
+          selectedOptions: ['sz_lrg', 'ex_onion'],
+          itemNote: 'الدقة على جنب',
+        },
+      ],
+    },
   });
-  assert.equal(reuseVoucherRes.status, 400);
+  assert.equal(validOrder.status, 201);
+  const placed = validOrder.json.order as Record<string, unknown>;
+  assert.match(String(placed.order_number), /^QD-/);
+  assert.equal(placed.subtotal_piasters, 16000);
+  assert.equal(placed.total_piasters, 18000);
+  assert.equal(placed.delivery_landmark, 'أمام المسجد الكبير');
 
-  // Place a 2nd valid order (without voucher) to test courier single-order constraint later
-  const order2Res = await request('POST', '/api/v1/orders', {
+  // Manager edits product name, raises price to 9900, and unpublishes it -> historical order snapshot MUST NOT change!
+  const editItem = await request('PATCH', `/api/v1/admin/menu-items/${itemId}`, {
+    token: ownerToken,
+    nowMs: t0 + 5000,
+    body: {
+      nameAr: 'اسم معدل لاحقًا',
+      basePricePiasters: 9900,
+      isActive: false,
+    },
+  });
+  assert.equal(editItem.status, 200);
+
+  const checkOldOrder = await request('GET', `/api/v1/orders/${placed.id}`, {
     token: custToken,
-    headers: { 'Idempotency-Key': 'idem-order-003' },
-    body: { ...orderPayload, voucherCode: null },
+    nowMs: t0 + 6000,
   });
-  assert.equal(order2Res.status, 201);
-  const order2Id = String((order2Res.json.order as Record<string, unknown>).id);
-
-  // Branch accepts both orders -> status becomes 'preparing' & thermal receipt is returned
-  const accept1 = await request('POST', `/api/v1/orders/${order1Id}/accept`, {
-    token: nasrToken,
-  });
-  assert.equal(accept1.status, 200);
-  assert.equal((accept1.json.order as Record<string, unknown>).status, 'preparing');
-  const receipt = accept1.json.receipt as Record<string, unknown>;
-  assert.match(String(receipt.escPosTextPreview), /جولدن جريل/);
-
-  await request('POST', `/api/v1/orders/${order2Id}/accept`, { token: nasrToken });
-
-  // Branch marks both orders 'ready'
-  const ready1 = await request('POST', `/api/v1/orders/${order1Id}/ready`, { token: nasrToken });
-  assert.equal(ready1.status, 200);
-  assert.equal((ready1.json.order as Record<string, unknown>).status, 'ready');
-  await request('POST', `/api/v1/orders/${order2Id}/ready`, { token: nasrToken });
-
-  // Courier checks nearby ready orders -> sees 2 orders, WITHOUT delivery_pin
-  const readyList = await request('GET', '/api/v1/courier/ready-orders?lat=30.063&lng=31.336', {
-    token: courierToken,
-  });
-  assert.equal(readyList.status, 200);
-  const courierOrders = readyList.json.orders as Array<Record<string, unknown>>;
-  assert.equal(courierOrders.length, 2);
-  assert.equal(courierOrders[0].delivery_pin, undefined);
-
-  // Courier picks up order 1 -> status = out_for_delivery, customer phone IS visible during delivery
-  const pickup1 = await request('POST', `/api/v1/courier/orders/${order1Id}/pickup`, {
-    token: courierToken,
-  });
-  assert.equal(pickup1.status, 200);
-  assert.equal((pickup1.json.order as Record<string, unknown>).status, 'out_for_delivery');
-  assert.equal((pickup1.json.order as Record<string, unknown>).customer_phone, '01123456789');
-
-  // Courier tries to pick up order 2 while order 1 is active -> MUST FAIL 409!
-  const pickup2Blocked = await request('POST', `/api/v1/courier/orders/${order2Id}/pickup`, {
-    token: courierToken,
-  });
-  assert.equal(pickup2Blocked.status, 409);
-
-  // Customer sees courier name & phone on order 1
-  const custViewOut = await request('GET', `/api/v1/orders/${order1Id}`, { token: custToken });
-  assert.equal((custViewOut.json.order as Record<string, unknown>).courier_name, 'إبراهيم فتحي الدسوقي');
-  assert.equal((custViewOut.json.order as Record<string, unknown>).courier_phone, '01234567890');
-
-  // Courier enters WRONG 4-digit PIN -> fails 400
-  const wrongPin = deliveryPin === '0000' ? '9999' : '0000';
-  const badDeliver = await request('POST', `/api/v1/courier/orders/${order1Id}/deliver`, {
-    token: courierToken,
-    body: { pin: wrongPin },
-  });
-  assert.equal(badDeliver.status, 400);
-
-  // Courier enters RIGHT 4-digit PIN -> status = delivered AND customer_phone immediately disappears!
-  const okDeliver = await request('POST', `/api/v1/courier/orders/${order1Id}/deliver`, {
-    token: courierToken,
-    body: { pin: deliveryPin },
-  });
-  assert.equal(okDeliver.status, 200);
-  const deliveredOrder = okDeliver.json.order as Record<string, unknown>;
-  assert.equal(deliveredOrder.status, 'delivered');
-  assert.equal(deliveredOrder.customer_phone, null);
-  assert.equal(deliveredOrder.customerPhoneRedacted, true);
-
-  // Courier cash summary shows 47550 piasters unsettled, with customer_phone redacted, then settles end-of-day!
-  const cashBefore = await request('GET', '/api/v1/courier/cash-summary', { token: courierToken });
-  assert.equal(cashBefore.status, 200);
-  assert.equal(cashBefore.json.unsettledCashPiasters, 47550);
-
-  const settleRes = await request('POST', '/api/v1/courier/settlements', {
-    token: courierToken,
-    body: { notes: 'تسوية وردية المساء' },
-  });
-  assert.equal(settleRes.status, 201);
-  assert.equal(settleRes.json.unsettledCashPiasters, 0);
-  assert.equal((settleRes.json.settlements as unknown[]).length, 1);
+  const oldOrd = checkOldOrder.json.order as Record<string, unknown>;
+  const oldItems = oldOrd.items as Array<Record<string, unknown>>;
+  assert.equal(oldOrd.total_piasters, 18000);
+  assert.equal(oldItems[0].name_ar, 'علبة كشري قدورة المميزة');
+  assert.equal(oldItems[0].item_note, 'الدقة على جنب');
+  assert.equal(oldItems[0].image_url_snapshot, imageUrl);
 });
 
-test('3. Menu Price Override Approval Workflow, Historical Snapshot Integrity, Overdue Auto-Transfer & Security Guards', async () => {
-  const { request } = await createTestHarness();
+test('3. Atomic Cancel vs Accept Race, Voucher Restoration, Failed Delivery & Branch Return Confirmation, and Strict Privacy Rules', async () => {
+  const { request } = await createQadoraHarness();
+  const t0 = 1_767_210_000_000;
 
   const ownerToken = String(
     (
-      await request('POST', '/api/v1/auth/login', {
-        body: { phone: '01000000001', password: 'TestPass@Owner1' },
+      await request('POST', '/api/v1/auth/bootstrap-owner', {
+        nowMs: t0,
+        body: {
+          name: 'مالك قدورة',
+          phone: '01099998888',
+          password: 'OwnerPassword1',
+          bootstrapSecret: 'Bootstrap@Qadora#2026',
+        },
       })
     ).json.token,
   );
-  const nasrToken = String(
+
+  await request('POST', '/api/v1/branches', {
+    token: ownerToken,
+    nowMs: t0,
+    body: {
+      id: 'br_main',
+      nameAr: 'قدورة — الفرع الأول',
+      addressAr: 'حدائق أكتوبر، المنطقة الأولى',
+      lat: 29.938,
+      lng: 31.045,
+      zones: ['حدائق أكتوبر'],
+      deliveryFeePiasters: 2500,
+    },
+  });
+
+  await request('POST', '/api/v1/admin/staff', {
+    token: ownerToken,
+    nowMs: t0,
+    body: {
+      name: 'كاشير الفرع الأول',
+      phone: '01077776666',
+      password: 'CashierPassword1',
+      role: 'branch_staff',
+      branchId: 'br_main',
+    },
+  });
+  const branchToken = String(
     (
       await request('POST', '/api/v1/auth/login', {
-        body: { phone: '01000000002', password: 'TestPass@Branch1' },
+        nowMs: t0,
+        body: { phone: '01077776666', password: 'CashierPassword1' },
       })
     ).json.token,
   );
+
+  const itemRes = await request('POST', '/api/v1/admin/menu-items', {
+    token: ownerToken,
+    nowMs: t0,
+    body: {
+      categoryId: 'tagine',
+      nameAr: 'طاجن قدورة بالفرن',
+      descriptionAr: 'طاجن مكرونة بالفرن طازج',
+      basePricePiasters: 12000,
+    },
+  });
+  const itemId = String(itemRes.json.itemId);
+
   const custToken = String(
     (
-      await request('POST', '/api/v1/auth/login', {
-        body: { phone: '01000000005', password: 'TestPass@Customer1' },
+      await request('POST', '/api/v1/auth/register', {
+        nowMs: t0,
+        body: {
+          name: 'محمود العميل',
+          phone: '01144445555',
+          password: 'CustPassword1',
+          role: 'customer',
+        },
+      })
+    ).json.token,
+  );
+  const courierToken = String(
+    (
+      await request('POST', '/api/v1/auth/register', {
+        nowMs: t0,
+        body: {
+          name: 'كابتن طارق',
+          phone: '01288889999',
+          password: 'CourPassword1',
+          role: 'courier',
+        },
       })
     ).json.token,
   );
 
-  const t0 = 1_766_720_000_000;
-
-  // Customer places order at base price (fries-box = 5500 piasters)
-  const ordRes = await request('POST', '/api/v1/orders', {
+  // A) Customer creates Order 1 using voucher TEST15 (subtotal 24000 >= 20000 -> 15% = 3600 discount)
+  const ord1Res = await request('POST', '/api/v1/orders', {
     token: custToken,
-    headers: { 'Idempotency-Key': 'snap-test-1' },
     nowMs: t0,
+    headers: { 'Idempotency-Key': 'cancel-test-1' },
     body: {
-      lat: 30.0627,
-      lng: 31.3358,
-      label: 'المكتب',
-      area: 'مدينة نصر',
-      street: 'شارع مكرم عبيد',
-      items: [{ itemId: 'fries-box', qty: 1, selectedOptions: [] }],
+      area: 'حدائق أكتوبر',
+      street: 'شارع الزهور عمارة 3',
+      voucherCode: 'TEST15',
+      items: [{ itemId, qty: 2, selectedOptions: [] }],
     },
   });
-  assert.equal(ordRes.status, 201);
-  const orderId = String((ordRes.json.order as Record<string, unknown>).id);
-  assert.equal((ordRes.json.order as Record<string, unknown>).subtotal_piasters, 5500);
+  assert.equal(ord1Res.status, 201);
+  const ord1Id = String((ord1Res.json.order as Record<string, unknown>).id);
 
-  // Branch staff requests price override to 6500 -> stays pending (effectivePrice still 5500 until Owner approves!)
-  const reqOverride = await request('PATCH', '/api/v1/branches/br_nasr/items/fries-box', {
-    token: nasrToken,
-    body: { requestOverridePricePiasters: 6500 },
-  });
-  assert.equal(reqOverride.status, 200);
-  const pendingItem = reqOverride.json.item as Record<string, unknown>;
-  assert.equal(pendingItem.priceStatus, 'pending');
-  assert.equal(pendingItem.effectivePricePiasters, 5500);
-
-  // Customer tries to approve price override -> 403 Forbidden (RBAC!)
-  const forbiddenApprove = await request(
-    'POST',
-    '/api/v1/admin/price-overrides/br_nasr/fries-box/decision',
-    { token: custToken, body: { approve: true } },
-  );
-  assert.equal(forbiddenApprove.status, 403);
-
-  // Owner approves -> effectivePrice becomes 6500 for new orders, BUT existing order snapshot stays 5500!
-  const ownerApprove = await request(
-    'POST',
-    '/api/v1/admin/price-overrides/br_nasr/fries-box/decision',
-    { token: ownerToken, body: { approve: true } },
-  );
-  assert.equal(ownerApprove.status, 200);
-  assert.equal((ownerApprove.json.item as Record<string, unknown>).effectivePricePiasters, 6500);
-
-  const oldOrderCheck = await request('GET', `/api/v1/orders/${orderId}`, {
-    token: custToken,
-    nowMs: t0 + 10_000,
-  });
-  assert.equal((oldOrderCheck.json.order as Record<string, unknown>).subtotal_piasters, 5500);
-
-  // Simulate Nasr City not accepting order past SLA (180s) + autoTransfer (300s) -> t0 + 600_000ms
-  const dashAfterOverdue = await request('GET', '/api/v1/admin/dashboard', {
+  // Privacy Check 1: Owner and Branch Staff MUST NEVER receive delivery_pin!
+  const ownerViewOrd1 = await request('GET', `/api/v1/orders/${ord1Id}`, {
     token: ownerToken,
-    nowMs: t0 + 600_000,
-  });
-  assert.equal(dashAfterOverdue.status, 200);
-
-  const transferredOrder = await request('GET', `/api/v1/orders/${orderId}`, {
-    token: custToken,
-    nowMs: t0 + 600_000,
-  });
-  assert.equal((transferredOrder.json.order as Record<string, unknown>).branch_id, 'br_helio');
-
-  const notifs = await request('GET', '/api/v1/notifications', {
-    token: custToken,
-    nowMs: t0 + 600_000,
-  });
-  const notifList = notifs.json.notifications as Array<Record<string, unknown>>;
-  assert.ok(notifList.some((n) => String(n.title_ar).includes('تحويل')));
-
-  // Security: Disguised executable uploaded as image/png rejected with 415
-  const fakeExe = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03]);
-  const badUpload = await request('POST', '/api/v1/media/validate-upload', {
-    token: ownerToken,
-    headers: { 'Content-Type': 'image/png' },
-    rawBytes: fakeExe,
-  });
-  assert.equal(badUpload.status, 415);
-
-  // Valid PNG header accepted with 200
-  const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
-  const goodUpload = await request('POST', '/api/v1/media/validate-upload', {
-    token: ownerToken,
-    headers: { 'Content-Type': 'image/png' },
-    rawBytes: validPng,
-  });
-  assert.equal(goodUpload.status, 200);
-
-  // 6-digit OTP challenge: 4 wrong attempts lock out (423), fresh challenge verifies with "Identity verified"
-  const otpReq = await request('POST', '/api/v1/auth/otp/request', {
-    body: { phone: '01000000005', purpose: 'identity_verify' },
     nowMs: t0,
   });
-  assert.equal(otpReq.status, 200);
-  const realOtp = String(otpReq.json.demoCode);
-  assert.match(realOtp, /^\d{6}$/);
+  assert.equal((ownerViewOrd1.json.order as Record<string, unknown>).delivery_pin, undefined);
 
-  const badOtp = realOtp === '111111' ? '222222' : '111111';
-  for (let i = 0; i < 3; i++) {
-    const r = await request('POST', '/api/v1/auth/otp/verify', {
-      body: { phone: '01000000005', purpose: 'identity_verify', code: badOtp },
-      nowMs: t0 + 1000,
-    });
-    assert.equal(r.status, 400);
-  }
-  const fourthBad = await request('POST', '/api/v1/auth/otp/verify', {
-    body: { phone: '01000000005', purpose: 'identity_verify', code: badOtp },
+  const branchViewOrd1 = await request('GET', `/api/v1/orders/${ord1Id}`, {
+    token: branchToken,
+    nowMs: t0,
+  });
+  assert.equal((branchViewOrd1.json.order as Record<string, unknown>).delivery_pin, undefined);
+
+  // Customer cancels Order 1 BEFORE branch accepts -> succeeds, disappears from branch queue, restores TEST15!
+  const cancel1 = await request('POST', `/api/v1/orders/${ord1Id}/cancel`, {
+    token: custToken,
     nowMs: t0 + 2000,
+    body: { reason: 'تعديل في الطلب' },
   });
-  assert.equal(fourthBad.status, 423);
+  assert.equal(cancel1.status, 200);
+  assert.equal((cancel1.json.order as Record<string, unknown>).status, 'cancelled');
 
-  // After lock expires (+70s), request new OTP and verify -> "Identity verified"
-  const otpReq2 = await request('POST', '/api/v1/auth/otp/request', {
-    body: { phone: '01000000005', purpose: 'identity_verify' },
-    nowMs: t0 + 70_000,
+  // Branch tries to accept Order 1 right after customer cancelled -> MUST FAIL 409!
+  const lateAccept = await request('POST', `/api/v1/orders/${ord1Id}/accept`, {
+    token: branchToken,
+    nowMs: t0 + 2001,
   });
-  const okOtp = await request('POST', '/api/v1/auth/otp/verify', {
+  assert.equal(lateAccept.status, 409);
+
+  // Branch active orders list no longer shows the cancelled order
+  const branchQueue = await request('GET', '/api/v1/orders', {
+    token: branchToken,
+    nowMs: t0 + 3000,
+  });
+  assert.equal((branchQueue.json.orders as unknown[]).length, 0);
+
+  // B) Customer reuses restored TEST15 voucher on Order 2 & Order 3!
+  const ord2Res = await request('POST', '/api/v1/orders', {
+    token: custToken,
+    nowMs: t0 + 4000,
+    headers: { 'Idempotency-Key': 'failed-delivery-test-2' },
     body: {
-      phone: '01000000005',
-      purpose: 'identity_verify',
-      code: String(otpReq2.json.demoCode),
+      area: 'حدائق أكتوبر',
+      street: 'شارع الزهور عمارة 3',
+      voucherCode: 'TEST15',
+      items: [{ itemId, qty: 2, selectedOptions: [] }],
     },
-    nowMs: t0 + 71_000,
   });
-  assert.equal(okOtp.status, 200);
-  assert.equal(okOtp.json.message, 'Identity verified');
+  assert.equal(ord2Res.status, 201);
+  const ord2Id = String((ord2Res.json.order as Record<string, unknown>).id);
+
+  const ord3Res = await request('POST', '/api/v1/orders', {
+    token: custToken,
+    nowMs: t0 + 5000,
+    headers: { 'Idempotency-Key': 'second-ready-order-3' },
+    body: {
+      area: 'حدائق أكتوبر',
+      street: 'شارع الزهور عمارة 9',
+      items: [{ itemId, qty: 1, selectedOptions: [] }],
+    },
+  });
+  assert.equal(ord3Res.status, 201);
+  const ord3Id = String((ord3Res.json.order as Record<string, unknown>).id);
+
+  // Branch accepts Order 2 -> receipt says "قدورة" (no Golden Grill!)
+  const accept2 = await request('POST', `/api/v1/orders/${ord2Id}/accept`, {
+    token: branchToken,
+    nowMs: t0 + 60000,
+  });
+  assert.equal(accept2.status, 200);
+  const receiptText = String((accept2.json.receipt as Record<string, unknown>).escPosTextPreview);
+  assert.match(receiptText, /قدورة/);
+  assert.doesNotMatch(receiptText, /جولدن جريل/);
+  const acceptedBranchOrder = accept2.json.order as Record<string, unknown>;
+  assert.equal(acceptedBranchOrder.customer_phone, null);
+  assert.equal(acceptedBranchOrder.customerPhoneRedacted, true);
+  assert.equal(acceptedBranchOrder.delivery_pin, undefined);
+  assert.equal(acceptedBranchOrder.receipt_printed_at, null);
+  assert.equal((accept2.json.receipt as Record<string, unknown>).customerPhone, '');
+  assert.doesNotMatch(receiptText, /01144445555/);
+
+  // Customer tries to cancel Order 2 AFTER branch accepted -> MUST FAIL 409!
+  const cancelAfterAccept = await request('POST', `/api/v1/orders/${ord2Id}/cancel`, {
+    token: custToken,
+    nowMs: t0 + 61000,
+  });
+  assert.equal(cancelAfterAccept.status, 409);
+
+  // Branch marks Order 2 & Order 3 ready
+  await request('POST', `/api/v1/orders/${ord2Id}/ready`, { token: branchToken, nowMs: t0 + 90000 });
+  await request('POST', `/api/v1/orders/${ord3Id}/accept`, { token: branchToken, nowMs: t0 + 70000 });
+  await request('POST', `/api/v1/orders/${ord3Id}/ready`, { token: branchToken, nowMs: t0 + 95000 });
+
+  // C) Offline courier MUST NOT see ready orders or pick up!
+  await request('PATCH', '/api/v1/courier/status', {
+    token: courierToken,
+    body: { isOnline: false },
+  });
+  const readyWhileOffline = await request('GET', '/api/v1/courier/ready-orders', {
+    token: courierToken,
+  });
+  assert.equal((readyWhileOffline.json.orders as unknown[]).length, 0);
+
+  const pickupWhileOffline = await request('POST', `/api/v1/courier/orders/${ord2Id}/pickup`, {
+    token: courierToken,
+  });
+  assert.equal(pickupWhileOffline.status, 409);
+
+  // Courier goes online -> sees ready orders, BUT customer_phone MUST be NULL before pickup!
+  await request('PATCH', '/api/v1/courier/status', {
+    token: courierToken,
+    body: { isOnline: true },
+  });
+  const readyWhileOnline = await request('GET', '/api/v1/courier/ready-orders', {
+    token: courierToken,
+  });
+  const readyOrdersList = readyWhileOnline.json.orders as Array<Record<string, unknown>>;
+  assert.equal(readyOrdersList.length, 2);
+  assert.equal(readyOrdersList[0].customer_phone, null);
+  assert.equal(readyOrdersList[0].customerPhoneRedacted, true);
+  assert.equal(readyOrdersList[0].delivery_pin, undefined);
+
+  // Courier picks up Order 2 -> customer_phone becomes visible ONLY during out_for_delivery!
+  const pickup2 = await request('POST', `/api/v1/courier/orders/${ord2Id}/pickup`, {
+    token: courierToken,
+    nowMs: t0 + 100000,
+  });
+  assert.equal(pickup2.status, 200);
+  assert.equal((pickup2.json.order as Record<string, unknown>).customer_phone, '01144445555');
+
+  // D) Failed Delivery flow: missing reason fails 400; valid reason transitions to returning_to_branch
+  const failWithoutReason = await request(
+    'POST',
+    `/api/v1/courier/orders/${ord2Id}/fail-delivery`,
+    { token: courierToken, body: { reason: '' } },
+  );
+  assert.equal(failWithoutReason.status, 400);
+
+  const failWithReason = await request('POST', `/api/v1/courier/orders/${ord2Id}/fail-delivery`, {
+    token: courierToken,
+    nowMs: t0 + 120000,
+    body: {
+      reason: 'العميل لا يرد على الهاتف',
+      note: 'تم الاتصال 3 مرات أمام العقار',
+    },
+  });
+  assert.equal(failWithReason.status, 200);
+  const returningOrd = failWithReason.json.order as Record<string, unknown>;
+  assert.equal(returningOrd.status, 'returning_to_branch');
+  // Customer phone vanishes immediately once failed!
+  assert.equal(returningOrd.customer_phone, null);
+  assert.equal(returningOrd.customerPhoneRedacted, true);
+
+  // Courier stays LOCKED while returning_to_branch -> cannot pick up Order 3 yet!
+  const pickupWhileReturning = await request('POST', `/api/v1/courier/orders/${ord3Id}/pickup`, {
+    token: courierToken,
+    nowMs: t0 + 125000,
+  });
+  assert.equal(pickupWhileReturning.status, 409);
+
+  // Branch confirms receiving the returned order -> frees courier, zero cash in courier wallet or COD sales!
+  const confirmReturn = await request('POST', `/api/v1/orders/${ord2Id}/confirm-return`, {
+    token: branchToken,
+    nowMs: t0 + 140000,
+  });
+  assert.equal(confirmReturn.status, 200);
+  assert.equal((confirmReturn.json.order as Record<string, unknown>).status, 'returned_to_branch');
+
+  const cashAfterReturn = await request('GET', '/api/v1/courier/cash-summary', {
+    token: courierToken,
+  });
+  assert.equal(cashAfterReturn.json.unsettledCashPiasters, 0);
+  assert.equal(cashAfterReturn.json.unsettledOrdersCount, 0);
+
+  // Now freed courier CAN pick up Order 3!
+  const pickup3 = await request('POST', `/api/v1/courier/orders/${ord3Id}/pickup`, {
+    token: courierToken,
+    nowMs: t0 + 145000,
+  });
+  assert.equal(pickup3.status, 200);
+
+  // Owner dashboard reports real average accept minutes, 0 delivered sales so far, and failed order reason
+  const dash = await request('GET', '/api/v1/admin/dashboard', {
+    token: ownerToken,
+    nowMs: t0 + 150000,
+  });
+  assert.equal(dash.status, 200);
+  const kpis = dash.json.kpis as Record<string, unknown>;
+  assert.equal(kpis.delivered_sales_piasters, 0);
+  assert.equal(kpis.returned_count, 1);
+  assert.ok(Number(kpis.avg_accept_minutes) > 0);
+  const failedList = dash.json.failedAndReturnedOrders as Array<Record<string, unknown>>;
+  assert.equal(failedList.length, 1);
+  assert.equal(failedList[0].failure_reason, 'العميل لا يرد على الهاتف');
+
+  // Realtime event feed contains the lifecycle events for branch/owner
+  const feed = await request('GET', '/api/v1/events/feed?since=0', {
+    token: ownerToken,
+    nowMs: t0 + 150000,
+  });
+  assert.equal(feed.status, 200);
+  const events = feed.json.events as Array<Record<string, unknown>>;
+  assert.ok(events.some((e) => e.eventType === 'order_cancelled'));
+  assert.ok(events.some((e) => e.eventType === 'delivery_failed'));
+  assert.ok(events.some((e) => e.eventType === 'return_confirmed'));
 });

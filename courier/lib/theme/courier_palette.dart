@@ -1,39 +1,42 @@
 import 'package:flutter/material.dart';
+import 'package:p1_shared/p1_shared.dart';
 
-/// Golden Grill Courier design tokens:
-/// Deep forest / slate olive headers + high-visibility lime CTAs + crisp white daylight-legible cards.
+/// Qadora Courier design tokens:
+/// Royal Purple (`#5E2299`) & Deep Purple (`#342F50`) headers + high-contrast
+/// Golden Yellow (`#FAAE09`) CTAs with dark readable ink (`#1F1230`) + crisp white cards.
 class CourierPalette {
   const CourierPalette._();
 
-  static const Color forestInk = Color(0xFF1F2D12);
-  static const Color forestDeep = Color(0xFF141E0B);
-  static const Color forestMid = Color(0xFF2B3E19);
+  static const Color royalPurple = QadoraPalette.royalPurple;
+  static const Color deepPurple = QadoraPalette.deepPurple;
+  static const Color nightPurple = QadoraPalette.plumDark;
 
-  static const Color limeVolt = Color(0xFF9BE03F);
-  static const Color limeInk = Color(0xFF172706);
-  static const Color mossGreen = Color(0xFF4F8C12);
-  static const Color limeWash = Color(0xFFEEFAD8);
+  static const Color gold = QadoraPalette.gold;
+  static const Color goldOrange = QadoraPalette.goldOrange;
+  static const Color goldInk = QadoraPalette.goldInk;
+  static const Color goldWash = QadoraPalette.goldWash;
+  static const Color purpleWash = QadoraPalette.purpleWash;
 
-  static const Color canvasBg = Color(0xFFF4F6F1);
+  static const Color canvasBg = QadoraPalette.surfaceBg;
   static const Color cardBg = Colors.white;
-  static const Color surfaceMuted = Color(0xFFF7F9F5);
-  static const Color borderSubtle = Color(0xFFE2E7DD);
+  static const Color surfaceMuted = QadoraPalette.fieldBg;
+  static const Color borderSubtle = QadoraPalette.cardBorder;
 
-  static const Color bodyInk = Color(0xFF151912);
-  static const Color secondaryInk = Color(0xFF3E473B);
-  static const Color mutedInk = Color(0xFF646D61);
+  static const Color bodyInk = QadoraPalette.titleInk;
+  static const Color secondaryInk = Color(0xFF3D3450);
+  static const Color mutedInk = QadoraPalette.mutedInk;
 
-  static const Color dangerRed = Color(0xFFE5484D);
-  static const Color dangerInk = Color(0xFFBE123C);
-  static const Color dangerWash = Color(0xFFFFF1F2);
+  static const Color dangerRed = QadoraPalette.crimson;
+  static const Color dangerInk = Color(0xFF991B1B);
+  static const Color dangerWash = QadoraPalette.crimsonWash;
 
-  static const Color amberWarn = Color(0xFFD97706);
+  static const Color amberWarn = QadoraPalette.amber;
   static const Color amberInk = Color(0xFF92400E);
-  static const Color amberWash = Color(0xFFFFFBEB);
+  static const Color amberWash = QadoraPalette.amberWash;
 
-  static const Color successGreen = Color(0xFF15803D);
+  static const Color successGreen = QadoraPalette.emerald;
   static const Color successBorder = Color(0xFF16A34A);
-  static const Color successWash = Color(0xFFDCFCE7);
+  static const Color successWash = QadoraPalette.emeraldWash;
 
   static BoxDecoration cardDecoration({
     Color borderColor = borderSubtle,
@@ -47,7 +50,7 @@ class CourierPalette {
       border: Border.all(color: borderColor, width: borderWidth),
       boxShadow: [
         BoxShadow(
-          color: Colors.black.withValues(alpha: 0.045),
+          color: royalPurple.withValues(alpha: 0.045),
           blurRadius: 16,
           offset: const Offset(0, 6),
         ),
@@ -57,10 +60,10 @@ class CourierPalette {
 
   static ThemeData buildTheme() {
     final baseScheme = ColorScheme.fromSeed(
-      seedColor: mossGreen,
+      seedColor: royalPurple,
       brightness: Brightness.light,
-      primary: forestInk,
-      secondary: limeVolt,
+      primary: royalPurple,
+      secondary: gold,
       surface: cardBg,
       error: dangerRed,
     );
@@ -70,7 +73,7 @@ class CourierPalette {
       colorScheme: baseScheme,
       scaffoldBackgroundColor: canvasBg,
       appBarTheme: const AppBarTheme(
-        backgroundColor: forestInk,
+        backgroundColor: royalPurple,
         foregroundColor: Colors.white,
         elevation: 0,
         centerTitle: false,
@@ -92,7 +95,7 @@ class CourierPalette {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(15),
-          borderSide: const BorderSide(color: mossGreen, width: 1.9),
+          borderSide: const BorderSide(color: royalPurple, width: 1.9),
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(15),
@@ -101,7 +104,7 @@ class CourierPalette {
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: forestInk,
+        backgroundColor: nightPurple,
         contentTextStyle: const TextStyle(
           color: Colors.white,
           fontSize: 13.5,

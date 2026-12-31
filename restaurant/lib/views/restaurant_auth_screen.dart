@@ -4,23 +4,9 @@ import 'package:p1_shared/p1_shared.dart';
 import '../theme/restaurant_theme.dart';
 import '../view_models/restaurant_view_model.dart';
 
-class _DemoStaffPreset {
-  final String titleAr;
-  final String subtitleAr;
-  final String phone;
-  final String password;
-  final IconData icon;
-
-  const _DemoStaffPreset({
-    required this.titleAr,
-    required this.subtitleAr,
-    required this.phone,
-    required this.password,
-    required this.icon,
-  });
-}
-
-/// Arabic RTL operational login screen for Branch Managers, Kitchen Tablets, and Restaurant Owner.
+/// Production Arabic RTL operational login screen for Qadora Branch Staff, Kitchen Tablets, and Owner.
+/// - Clean Qadora Purple & Golden Yellow brand identity with QadoraBrandMark logo slot.
+/// - Zero demo account presets, zero quick-fill buttons, and zero runtime server URL editing.
 class RestaurantAuthScreen extends StatefulWidget {
   final RestaurantViewModel viewModel;
 
@@ -34,30 +20,6 @@ class RestaurantAuthScreen extends StatefulWidget {
 }
 
 class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
-  static const List<_DemoStaffPreset> _demoPresets = <_DemoStaffPreset>[
-    _DemoStaffPreset(
-      titleAr: 'مالك المطعم (Admin)',
-      subtitleAr: 'كل الفروع · التسعير · التقارير',
-      phone: '01000000001',
-      password: 'Golden@Owner1',
-      icon: Icons.workspace_premium_rounded,
-    ),
-    _DemoStaffPreset(
-      titleAr: 'مدير فرع مدينة نصر',
-      subtitleAr: 'مطبخ الفرع · الطباعة · الإتاحة',
-      phone: '01000000002',
-      password: 'Golden@Branch1',
-      icon: Icons.storefront_rounded,
-    ),
-    _DemoStaffPreset(
-      titleAr: 'مدير فرع مصر الجديدة',
-      subtitleAr: 'مطبخ الفرع · الطباعة · الإتاحة',
-      phone: '01000000003',
-      password: 'Golden@Branch2',
-      icon: Icons.store_mall_directory_rounded,
-    ),
-  ];
-
   final TextEditingController _phoneCtrl = TextEditingController();
   final TextEditingController _passwordCtrl = TextEditingController();
   bool _obscurePassword = true;
@@ -69,20 +31,164 @@ class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
     super.dispose();
   }
 
-  void _applyPreset(_DemoStaffPreset preset) {
-    setState(() {
-      _phoneCtrl.text = preset.phone;
-      _passwordCtrl.text = preset.password;
-    });
-    HapticFeedback.selectionClick();
-  }
-
   Future<void> _submitLogin() async {
     FocusScope.of(context).unfocus();
     await widget.viewModel.login(
       phone: _phoneCtrl.text,
       password: _passwordCtrl.text,
     );
+  }
+
+  Future<void> _showFirstOwnerBootstrapDialog(BuildContext context) async {
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    final secretCtrl = TextEditingController();
+    String? localErr;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) => Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              18,
+              20,
+              MediaQuery.of(ctx).viewInsets.bottom + 24,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'تهيئة حساب مالك قدورة لأول مرة',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'يُستخدم هذا النموذج مرة واحدة فقط عند تشغيل السيرفر لأول مرة قبل وجود أي حساب مالك، ويتطلب مفتاح التهيئة السري من مسؤول النظام.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: RestaurantBrand.mutedInk,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'الاسم الكامل لمالك المطعم',
+                      prefixIcon: Icon(Icons.person_outline_rounded),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: TextField(
+                      controller: phoneCtrl,
+                      keyboardType: TextInputType.phone,
+                      inputFormatters: const <TextInputFormatter>[
+                        WesternDigitsTextInputFormatter(),
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: 'رقم الموبايل المصري',
+                        hintText: '010xxxxxxxx',
+                        prefixIcon: Icon(Icons.phone_iphone_rounded),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: TextField(
+                      controller: passCtrl,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'كلمة المرور (8 أحرف فأكثر)',
+                        prefixIcon: Icon(Icons.lock_outline_rounded),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: TextField(
+                      controller: secretCtrl,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'مفتاح تهيئة السيرفر (OWNER_BOOTSTRAP_SECRET)',
+                        prefixIcon: Icon(Icons.vpn_key_outlined),
+                      ),
+                    ),
+                  ),
+                  if (localErr != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      localErr!,
+                      style: const TextStyle(
+                        color: RestaurantBrand.crimson,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  ElevatedButton(
+                    onPressed: () async {
+                      if (nameCtrl.text.trim().length < 3 ||
+                          phoneCtrl.text.trim().length < 11 ||
+                          passCtrl.text.length < 8 ||
+                          secretCtrl.text.trim().isEmpty) {
+                        setSheetState(() {
+                          localErr = 'أكمل جميع الحقول ومفتاح التهيئة بشكل صحيح';
+                        });
+                        return;
+                      }
+                      final ok = await widget.viewModel.bootstrapFirstOwner(
+                        name: nameCtrl.text,
+                        phone: phoneCtrl.text,
+                        password: passCtrl.text,
+                        bootstrapSecret: secretCtrl.text,
+                      );
+                      if (ok && ctx.mounted) {
+                        Navigator.pop(ctx);
+                      } else if (ctx.mounted) {
+                        setSheetState(() {
+                          localErr = widget.viewModel.authErrorAr;
+                        });
+                      }
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: RestaurantBrand.gold,
+                      foregroundColor: RestaurantBrand.goldInk,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: const StadiumBorder(),
+                    ),
+                    child: const Text(
+                      'تفعيل حساب المالك والدخول',
+                      style: TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    phoneCtrl.dispose();
+    passCtrl.dispose();
+    secretCtrl.dispose();
   }
 
   @override
@@ -98,74 +204,53 @@ class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
             child: SingleChildScrollView(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
+                constraints: const BoxConstraints(maxWidth: 460),
                 child: AnimatedBuilder(
                   animation: vm,
                   builder: (context, _) {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // Top bar: Server URL configuration & Diagnostics
+                        // Top bar: Diagnostics ONLY (zero server URL config button!)
                         Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
                           children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                key: const ValueKey<String>('auth_server_config_btn'),
-                                onPressed: () => ServerConnectionSheet.show(
-                                  context,
-                                  config: vm.serverConfig,
-                                  authGateway: vm.authGateway,
-                                  logger: vm.logger,
-                                  appTitleAr: 'إدارة فروع ومطبخ جولدن جريل',
-                                ),
-                                style: OutlinedButton.styleFrom(
-                                  backgroundColor: Colors.white,
-                                  foregroundColor: RestaurantBrand.olive,
-                                  side: const BorderSide(
-                                    color: RestaurantBrand.cardBorder,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 10,
-                                  ),
-                                  shape: const StadiumBorder(),
-                                ),
-                                icon: const Icon(Icons.cloud_sync_rounded, size: 18),
-                                label: const Text(
-                                  'إعداد رابط السيرفر السحابي',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            IconButton.filledTonal(
-                              tooltip: 'سجل التشخيص',
+                            OutlinedButton.icon(
                               onPressed: () => DiagnosticsViewerScreen.open(
                                 context,
                                 logger: vm.logger,
-                                appTitleAr: 'إدارة فروع ومطبخ جولدن جريل',
+                                authGateway: vm.authGateway,
+                                appTitleAr: 'قدورة — إدارة الفروع والمطبخ',
                               ),
-                              style: IconButton.styleFrom(
+                              style: OutlinedButton.styleFrom(
                                 backgroundColor: Colors.white,
-                                foregroundColor: RestaurantBrand.olive,
+                                foregroundColor: RestaurantBrand.royalPurple,
+                                side: const BorderSide(
+                                  color: RestaurantBrand.cardBorder,
+                                ),
+                                shape: const StadiumBorder(),
                               ),
-                              icon: const Icon(Icons.fact_check_outlined, size: 20),
+                              icon: const Icon(Icons.fact_check_outlined, size: 18),
+                              label: const Text(
+                                'التشخيص وحالة الاتصال',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 18),
+                        const SizedBox(height: 14),
 
-                        // Brand Hero Card
+                        // Qadora Brand Hero Card (Purple & Gold with designated logo slot)
                         Container(
                           padding: const EdgeInsets.all(22),
                           decoration: BoxDecoration(
                             gradient: const LinearGradient(
                               colors: <Color>[
-                                RestaurantBrand.olive,
-                                RestaurantBrand.deepOlive,
+                                RestaurantBrand.royalPurple,
+                                RestaurantBrand.deepPurple,
                               ],
                               begin: Alignment.topRight,
                               end: Alignment.bottomLeft,
@@ -173,63 +258,34 @@ class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
                             borderRadius: BorderRadius.circular(26),
                             boxShadow: [
                               BoxShadow(
-                                color: RestaurantBrand.deepOlive.withValues(alpha: 0.22),
+                                color: RestaurantBrand.plumDark.withValues(alpha: 0.24),
                                 blurRadius: 24,
                                 offset: const Offset(0, 10),
                               ),
                             ],
                           ),
-                          child: Column(
+                          child: const Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    width: 48,
-                                    height: 48,
-                                    decoration: BoxDecoration(
-                                      color: RestaurantBrand.lime,
-                                      borderRadius: BorderRadius.circular(15),
-                                    ),
-                                    child: const Icon(
-                                      Icons.soup_kitchen_rounded,
-                                      color: RestaurantBrand.deepOlive,
-                                      size: 27,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  const Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'جولدن جريل · GOLDEN GRILL',
-                                          style: TextStyle(
-                                            color: RestaurantBrand.lime,
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w800,
-                                            letterSpacing: 0.4,
-                                          ),
-                                        ),
-                                        SizedBox(height: 2),
-                                        Text(
-                                          'منصة تشغيل الفروع ولوحة المالك',
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.w900,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
+                              QadoraBrandMark(
+                                size: 54,
+                                lightOnDark: true,
+                                subtitleAr: 'كشري • طواجن • كريبات • بيتزا',
                               ),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'استقبال الطلبات الفوري، الطباعة الحرارية التلقائية 80mm ESC/POS، التحكم في إتاحة الأصناف، وإدارة كل الفروع من مكان واحد.',
+                              SizedBox(height: 14),
+                              Text(
+                                'منصة تشغيل فروع قدورة ولوحة المالك',
                                 style: TextStyle(
-                                  color: Color(0xFFD9E6C3),
+                                  color: Colors.white,
+                                  fontSize: 18.5,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                              SizedBox(height: 6),
+                              Text(
+                                'استقبال الطلبات الفوري، طباعة بونات المطبخ الحرارية 80mm، إدارة المنتجات والإضافات، استلام المرتجعات، ومتابعة جميع الفروع.',
+                                style: TextStyle(
+                                  color: Color(0xFFE4DAF3),
                                   fontSize: 12.5,
                                   height: 1.45,
                                 ),
@@ -238,108 +294,6 @@ class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
                           ),
                         ),
                         const SizedBox(height: 16),
-
-                        // Quick-fill Demo Chips Card
-                        Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(22),
-                            border: Border.all(color: RestaurantBrand.cardBorder),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Row(
-                                children: [
-                                  Icon(
-                                    Icons.bolt_rounded,
-                                    size: 18,
-                                    color: RestaurantBrand.forest,
-                                  ),
-                                  SizedBox(width: 6),
-                                  Text(
-                                    'تعبئة سريعة لحسابات التجربة',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w800,
-                                      color: RestaurantBrand.ink,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              ..._demoPresets.map((preset) {
-                                final selected = _phoneCtrl.text.trim() == preset.phone;
-                                return Padding(
-                                  padding: const EdgeInsets.only(bottom: 8),
-                                  child: InkWell(
-                                    key: ValueKey<String>('demo_chip_${preset.phone}'),
-                                    borderRadius: BorderRadius.circular(14),
-                                    onTap: () => _applyPreset(preset),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                        vertical: 10,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: selected
-                                            ? RestaurantBrand.softLimeBg
-                                            : const Color(0xFFF8FAF6),
-                                        borderRadius: BorderRadius.circular(14),
-                                        border: Border.all(
-                                          color: selected
-                                              ? RestaurantBrand.forest
-                                              : RestaurantBrand.cardBorder,
-                                          width: selected ? 1.5 : 1.0,
-                                        ),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            preset.icon,
-                                            size: 20,
-                                            color: RestaurantBrand.olive,
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  preset.titleAr,
-                                                  style: const TextStyle(
-                                                    fontSize: 13,
-                                                    fontWeight: FontWeight.w800,
-                                                    color: RestaurantBrand.ink,
-                                                  ),
-                                                ),
-                                                Text(
-                                                  '${preset.subtitleAr} · ${preset.phone}',
-                                                  style: const TextStyle(
-                                                    fontSize: 11.5,
-                                                    color: RestaurantBrand.mutedInk,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          const Icon(
-                                            Icons.touch_app_rounded,
-                                            size: 17,
-                                            color: RestaurantBrand.forest,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              }),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 14),
 
                         // Login Credentials Form Card
                         Container(
@@ -355,7 +309,7 @@ class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
                               const Text(
                                 'تسجيل الدخول التشغيلي',
                                 style: TextStyle(
-                                  fontSize: 16,
+                                  fontSize: 16.5,
                                   fontWeight: FontWeight.w900,
                                   color: RestaurantBrand.ink,
                                 ),
@@ -371,8 +325,8 @@ class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
                                     WesternDigitsTextInputFormatter(),
                                   ],
                                   decoration: const InputDecoration(
-                                    labelText: 'رقم الموبايل (0-9)',
-                                    hintText: '01000000001',
+                                    labelText: 'رقم الموبايل',
+                                    hintText: '01xxxxxxxxx',
                                     prefixIcon: Icon(Icons.phone_iphone_rounded),
                                   ),
                                 ),
@@ -451,9 +405,9 @@ class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
                                         child: Text(
                                           P1Formatters.toWesternDigits(vm.authErrorAr!),
                                           style: const TextStyle(
-                                            color: Color(0xFFBE123C),
+                                            color: RestaurantBrand.crimson,
                                             fontSize: 12.5,
-                                            fontWeight: FontWeight.w700,
+                                            fontWeight: FontWeight.w800,
                                             height: 1.4,
                                           ),
                                         ),
@@ -470,8 +424,8 @@ class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
                                   key: const ValueKey<String>('login_submit_btn'),
                                   onPressed: vm.isLoggingIn ? null : _submitLogin,
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: RestaurantBrand.lime,
-                                    foregroundColor: RestaurantBrand.deepOlive,
+                                    backgroundColor: RestaurantBrand.gold,
+                                    foregroundColor: RestaurantBrand.goldInk,
                                     elevation: 0,
                                     shape: const StadiumBorder(),
                                   ),
@@ -487,10 +441,25 @@ class _RestaurantAuthScreenState extends State<RestaurantAuthScreen> {
                                   label: Text(
                                     vm.isLoggingIn
                                         ? 'جارٍ التحقق وتسجيل الدخول...'
-                                        : 'دخول لوحة الفرع والمطبخ',
+                                        : 'دخول لوحة قدورة والمطبخ',
                                     style: const TextStyle(
                                       fontSize: 15,
                                       fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Center(
+                                child: TextButton(
+                                  onPressed: () =>
+                                      _showFirstOwnerBootstrapDialog(context),
+                                  child: const Text(
+                                    'تهيئة حساب المالك لأول مرة على السيرفر',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: RestaurantBrand.royalPurple,
                                     ),
                                   ),
                                 ),

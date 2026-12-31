@@ -1,10 +1,17 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:p1_shared/p1_shared.dart';
+import '../printer/receipt_printer_gateway.dart';
 import '../theme/restaurant_theme.dart';
 import '../view_models/restaurant_view_model.dart';
 import 'widgets/thermal_receipt_preview_dialog.dart';
 
+/// Branch Operations (تشغيل الفرع — كاشير / مطبخ) aligned with Image 03 in Qadora Purple & Gold:
+/// - Top 3 operational cards: Kitchen Load & Capacity, Printer Status / Honest Print Failure + Reprint,
+///   and Operational Controls using iOS-style `P1AnimatedToggle` (zero Checkboxes!).
+/// - Order cards for Pending Acceptance (with overdue SLA alert & countdown), Preparing, Ready,
+///   and Returning Failed Delivery (with mandatory failure reason & Confirm Return button!).
+/// - Quick branch menu availability toggles strip at the bottom.
 class OrdersKitchenTab extends StatefulWidget {
   final RestaurantViewModel viewModel;
 
@@ -44,7 +51,9 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
       final lateSec = diffSec.abs();
       final mins = lateSec ~/ 60;
       final secs = (lateSec % 60).toString().padLeft(2, '0');
-      return P1Formatters.toWesternDigits('متأخر منذ $mins:$secs');
+      return P1Formatters.toWesternDigits(
+        'تأخر قبول الفرع منذ $mins:$secs — يلزم تصرف فوري',
+      );
     }
     final mins = diffSec ~/ 60;
     final secs = (diffSec % 60).toString().padLeft(2, '0');
@@ -79,7 +88,9 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
             backgroundColor: Colors.white,
             surfaceTintColor: Colors.white,
             title: Text(
-              P1Formatters.toWesternDigits('تحويل الطلب ${order.orderNumber} لفرع آخر'),
+              P1Formatters.toWesternDigits(
+                'تحويل الطلب ${order.orderNumber} للفرع التالي',
+              ),
               style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
             ),
             content: SingleChildScrollView(
@@ -89,7 +100,11 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                 children: [
                   const Text(
                     'سيتم نقل الطلب فورًا وإرسال إشعار تلقائي للعميل باسم الفرع الجديد والزمن المتوقع المحدث.',
-                    style: TextStyle(fontSize: 12.5, color: RestaurantBrand.mutedInk, height: 1.4),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: RestaurantBrand.mutedInk,
+                      height: 1.4,
+                    ),
                   ),
                   const SizedBox(height: 14),
                   const Text(
@@ -105,18 +120,26 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                         margin: const EdgeInsets.only(bottom: 8),
                         padding: const EdgeInsets.all(11),
                         decoration: BoxDecoration(
-                          color: selected ? RestaurantBrand.softLimeBg : Colors.white,
+                          color: selected
+                              ? RestaurantBrand.softPurpleBg
+                              : Colors.white,
                           borderRadius: BorderRadius.circular(13),
                           border: Border.all(
-                            color: selected ? RestaurantBrand.forest : RestaurantBrand.cardBorder,
+                            color: selected
+                                ? RestaurantBrand.royalPurple
+                                : RestaurantBrand.cardBorder,
                             width: selected ? 1.8 : 1,
                           ),
                         ),
                         child: Row(
                           children: [
                             Icon(
-                              selected ? Icons.radio_button_checked : Icons.radio_button_off,
-                              color: selected ? RestaurantBrand.forest : RestaurantBrand.mutedInk,
+                              selected
+                                  ? Icons.radio_button_checked
+                                  : Icons.radio_button_off,
+                              color: selected
+                                  ? RestaurantBrand.royalPurple
+                                  : RestaurantBrand.mutedInk,
                               size: 20,
                             ),
                             const SizedBox(width: 8),
@@ -126,13 +149,19 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                                 children: [
                                   Text(
                                     b.nameAr,
-                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 13,
+                                    ),
                                   ),
                                   Text(
                                     P1Formatters.toWesternDigits(
                                       'الحمل الحالي: ${b.activeOrdersCount}/${b.maxActiveOrders}',
                                     ),
-                                    style: const TextStyle(fontSize: 11.5, color: RestaurantBrand.mutedInk),
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: RestaurantBrand.mutedInk,
+                                    ),
                                   ),
                                 ],
                               ),
@@ -161,13 +190,13 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
               ElevatedButton(
                 onPressed: () => Navigator.pop(ctx, true),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: RestaurantBrand.lime,
-                  foregroundColor: RestaurantBrand.deepOlive,
+                  backgroundColor: RestaurantBrand.gold,
+                  foregroundColor: RestaurantBrand.goldInk,
                   elevation: 0,
                 ),
                 child: const Text(
                   'تأكيد التحويل وإشعار العميل',
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                  style: TextStyle(fontWeight: FontWeight.w900),
                 ),
               ),
             ],
@@ -200,7 +229,7 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
         textDirection: TextDirection.rtl,
         child: DraggableScrollableSheet(
           expand: false,
-          initialChildSize: 0.84,
+          initialChildSize: 0.85,
           maxChildSize: 0.94,
           minChildSize: 0.5,
           builder: (ctx, scrollCtrl) => AnimatedBuilder(
@@ -222,20 +251,20 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
   @override
   Widget build(BuildContext context) {
     final vm = widget.viewModel;
-    final pendingList = vm.unacceptedOrders;
     final list = vm.filteredOrders;
+    final activeBranch = vm.activeManageBranch;
+    final quickMenuItems = vm.menuBundle?.items ?? const <MenuItemModel>[];
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isTablet = constraints.maxWidth >= 720;
+        final isTablet = constraints.maxWidth >= 760;
 
         final masterColumn = RefreshIndicator(
-          color: RestaurantBrand.forest,
+          color: RestaurantBrand.royalPurple,
           onRefresh: () => vm.refreshAll(silent: false),
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 110),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 115),
             children: [
-              // Status Feedback Banners
               if (vm.bannerErrorAr != null)
                 _buildFeedbackBanner(
                   message: vm.bannerErrorAr!,
@@ -260,7 +289,7 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                             );
                           },
                           child: const Text(
-                            'معاينة الإيصال',
+                            'معاينة البون',
                             style: TextStyle(fontWeight: FontWeight.w800),
                           ),
                         )
@@ -279,31 +308,33 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                         onSelected: (_) => vm.selectOrderBranchScope(null),
                       ),
                       const SizedBox(width: 8),
-                      ...vm.branches.map((b) => Padding(
-                            padding: const EdgeInsetsDirectional.only(end: 8),
-                            child: ChoiceChip(
-                              selected: vm.selectedOrderBranchScope == b.id,
-                              label: Text(
-                                P1Formatters.toWesternDigits(
-                                  '${b.nameAr} (${b.activeOrdersCount})',
-                                ),
+                      ...vm.branches.map(
+                        (b) => Padding(
+                          padding: const EdgeInsetsDirectional.only(end: 8),
+                          child: ChoiceChip(
+                            selected: vm.selectedOrderBranchScope == b.id,
+                            label: Text(
+                              P1Formatters.toWesternDigits(
+                                '${b.nameAr} (${b.activeOrdersCount})',
                               ),
-                              onSelected: (_) => vm.selectOrderBranchScope(b.id),
                             ),
-                          )),
+                            onSelected: (_) => vm.selectOrderBranchScope(b.id),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 10),
               ],
 
-              // Instant Unaccepted Orders Alert Panel
-              if (pendingList.isNotEmpty) ...[
-                _buildUnacceptedAlertPanel(context, pendingList),
+              // Top 3 Branch Operations Strip Cards (matching Image 03 with iOS Toggles!)
+              if (activeBranch != null) ...[
+                _buildBranchTopControlStrip(context, vm, activeBranch),
                 const SizedBox(height: 12),
               ],
 
-              // Status Filter Chips
+              // Status Filter Chips (including Returning Failed Deliveries!)
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -318,6 +349,7 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                     const SizedBox(width: 8),
                     ...[
                       OrderStatus.pendingAcceptance,
+                      OrderStatus.returningToBranch,
                       OrderStatus.preparing,
                       OrderStatus.ready,
                       OrderStatus.outForDelivery,
@@ -345,9 +377,12 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
               if (list.isEmpty)
                 GuidedEmptyState(
                   icon: Icons.soup_kitchen_outlined,
-                  titleAr: 'لا توجد طلبات في هذا التبويب حاليًا',
-                  subtitleAr:
-                      'بمجرد إرسال العميل للطلب سيظهر هنا فورًا مع جرس التنبيه والطباعة الحرارية التلقائية.',
+                  titleAr: vm.branches.isEmpty
+                      ? 'لم تتم إضافة فروع قدورة بعد'
+                      : 'لا توجد طلبات في هذا التبويب حاليًا',
+                  subtitleAr: vm.branches.isEmpty
+                      ? 'أضف فرع قدورة من لوحة المالك لتبدأ استقبال الطلبات الحية.'
+                      : 'بمجرد إرسال العميل للطلب سيظهر هنا فورًا مع التنبيه الصوتي والطباعة التلقائية.',
                   actionLabelAr: 'تحديث قائمة الطلبات',
                   onAction: () => vm.refreshAll(silent: false),
                 )
@@ -376,6 +411,103 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                     ),
                   );
                 }),
+
+              // Quick Branch Item Availability Strip (matching Image 03 bottom strip, using P1AnimatedToggle!)
+              if (quickMenuItems.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: RestaurantBrand.cardBorder),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'التحكم الفوري في توفر أصناف المنيو بالفرع',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => vm.setTabIndex(1),
+                            child: const Text(
+                              'كل الأصناف والإضافات',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: quickMenuItems.take(6).map((item) {
+                          final busy = vm.isMenuItemBusy(item.id);
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: item.isAvailable
+                                  ? RestaurantBrand.surfaceBg
+                                  : RestaurantBrand.softCrimsonBg,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: item.isAvailable
+                                    ? RestaurantBrand.cardBorder
+                                    : RestaurantBrand.crimson.withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    item.isAvailable
+                                        ? item.nameAr
+                                        : '${item.nameAr} (غير متاح)',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: item.isAvailable
+                                          ? RestaurantBrand.ink
+                                          : RestaurantBrand.crimson,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                P1AnimatedToggle(
+                                  value: item.isAvailable,
+                                  semanticLabel: 'إتاحة ${item.nameAr}',
+                                  onChanged: busy
+                                      ? null
+                                      : (next) => vm.toggleItemAvailability(
+                                            item: item,
+                                            isAvailable: next,
+                                          ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         );
@@ -384,7 +516,7 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
           return masterColumn;
         }
 
-        // Tablet Split-Pane Layout (>= 720dp)
+        // Tablet / Windows Split-Pane Layout (>= 760dp)
         final activeDetail = vm.selectedOrder;
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -400,12 +532,12 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                         icon: Icons.receipt_long_outlined,
                         titleAr: 'اختر طلبًا لعرض التفاصيل وسجل التدقيق',
                         subtitleAr:
-                            'تظهر هنا الأصناف الكاملة وملاحظات العميل وإيصال 80mm وسجل توجيه الفرع.',
+                            'تظهر هنا الأصناف الكاملة والإضافات وملاحظات العميل وبون 80mm وسجل التوجيه.',
                         actionLabelAr: 'تحديث الآن',
                         onAction: () => vm.refreshAll(silent: false),
                       )
                     : SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 110),
+                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 115),
                         child: _buildOrderDetailPane(context, activeDetail),
                       ),
               ),
@@ -413,6 +545,212 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildBranchTopControlStrip(
+    BuildContext context,
+    RestaurantViewModel vm,
+    BranchModel branch,
+  ) {
+    final failedJob = vm.latestFailedPrintJob;
+    final printerConfigured =
+        vm.spooler.configuredIp.isNotEmpty || branch.printerIp.isNotEmpty;
+    final isFull = branch.activeOrdersCount >= branch.maxActiveOrders;
+    final loadBadgeAr = isFull
+        ? 'السعة القصوى'
+        : (branch.activeOrdersCount >= (branch.maxActiveOrders * 0.8)
+            ? 'مزدحم'
+            : 'طبيعي');
+
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      children: [
+        // 1. Kitchen Load & Capacity Card
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 210, maxWidth: 340),
+          child: Container(
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: RestaurantBrand.cardBorder),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'حمل المطبخ والسعة',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: RestaurantBrand.mutedInk,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      P1Formatters.toWesternDigits(
+                        '${branch.activeOrdersCount} / ${branch.maxActiveOrders} طلب نشط',
+                      ),
+                      style: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ],
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isFull
+                        ? RestaurantBrand.softCrimsonBg
+                        : RestaurantBrand.softEmeraldBg,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    loadBadgeAr,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: isFull
+                          ? RestaurantBrand.crimson
+                          : RestaurantBrand.emerald,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+
+        // 2. Honest Printer Status / Alert & Reprint Card
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 240, maxWidth: 380),
+          child: Container(
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: failedJob != null
+                  ? RestaurantBrand.softCrimsonBg
+                  : Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: failedJob != null
+                    ? RestaurantBrand.crimson
+                    : RestaurantBrand.cardBorder,
+                width: failedJob != null ? 1.5 : 1.0,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  failedJob != null
+                      ? Icons.print_disabled_rounded
+                      : Icons.print_rounded,
+                  color: failedJob != null
+                      ? RestaurantBrand.crimson
+                      : RestaurantBrand.royalPurple,
+                  size: 21,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'طابعة بونات المطبخ',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        failedJob != null
+                            ? 'فشل الطباعة (${failedJob.receipt.orderNumber}) — تحقق من الطابعة'
+                            : (printerConfigured
+                                ? 'جاهزة للطباعة التلقائية 80mm'
+                                : 'غير مضبوطة — اضبط IP من تبويب الطابعة'),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: failedJob != null
+                              ? RestaurantBrand.crimson
+                              : RestaurantBrand.mutedInk,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (failedJob != null)
+                  FilledButton(
+                    onPressed: vm.spooler.isBusy
+                        ? null
+                        : () => vm.spooler.reprintJob(failedJob.id),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: RestaurantBrand.crimson,
+                      foregroundColor: Colors.white,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text(
+                      'إعادة الطباعة',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+
+        // 3. Operational Controls Card using iOS-style P1AnimatedToggle (NO Checkboxes!)
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 230, maxWidth: 360),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: RestaurantBrand.cardBorder),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'الفرع مفتوح',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(width: 8),
+                P1AnimatedToggle(
+                  value: branch.isOpen,
+                  semanticLabel: 'الفرع مفتوح',
+                  onChanged: vm.isSavingBranchSettings
+                      ? null
+                      : (next) => vm.updateBranchSettings(
+                            branchId: branch.id,
+                            isOpen: next,
+                          ),
+                ),
+                const SizedBox(width: 14),
+                const Text(
+                  'طباعة تلقائية',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(width: 8),
+                P1AnimatedToggle(
+                  value: vm.spooler.autoPrintOnAccept,
+                  semanticLabel: 'طباعة تلقائية',
+                  onChanged: vm.spooler.setAutoPrintOnAccept,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -426,7 +764,9 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: isError ? RestaurantBrand.softCrimsonBg : RestaurantBrand.softEmeraldBg,
+        color: isError
+            ? RestaurantBrand.softCrimsonBg
+            : RestaurantBrand.softEmeraldBg,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: isError ? RestaurantBrand.crimson : RestaurantBrand.emerald,
@@ -445,8 +785,9 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
               message,
               style: TextStyle(
                 fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: isError ? RestaurantBrand.crimson : RestaurantBrand.emerald,
+                fontWeight: FontWeight.w800,
+                color:
+                    isError ? RestaurantBrand.crimson : RestaurantBrand.emerald,
               ),
             ),
           ),
@@ -461,127 +802,6 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
     );
   }
 
-  Widget _buildUnacceptedAlertPanel(BuildContext context, List<OrderModel> pending) {
-    final anyOverdue = pending.any((o) => o.isOverdue);
-    final borderColor = anyOverdue ? RestaurantBrand.crimson : RestaurantBrand.amber;
-    final bgColor = anyOverdue ? RestaurantBrand.softCrimsonBg : RestaurantBrand.softAmberBg;
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: borderColor, width: 1.6),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.warning_amber_rounded, color: borderColor, size: 22),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  P1Formatters.toWesternDigits(
-                    anyOverdue
-                        ? 'تنبيه فوري: طلبات غير مقبولة تجاوزت المهلة (${pending.length})'
-                        : 'طلبات جديدة بانتظار قبول الفرع الآن (${pending.length})',
-                  ),
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: borderColor,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ...pending.take(3).map((ord) {
-            final busy = widget.viewModel.isOrderBusy(ord.id);
-            return Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.all(11),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: borderColor.withValues(alpha: 0.35)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        ord.orderNumber,
-                        style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          ord.customerName,
-                          softWrap: true,
-                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                        ),
-                      ),
-                      Text(
-                        _formatSlaCountdown(ord),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                          color: borderColor,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${ord.branchNameAr} · ${P1Formatters.formatMoneyCompactPiasters(ord.totalPiasters)}',
-                    style: const TextStyle(fontSize: 12, color: RestaurantBrand.mutedInk),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          key: ValueKey<String>('alert_accept_${ord.id}'),
-                          onPressed: busy
-                              ? null
-                              : () => widget.viewModel.acceptAndPrintOrder(ord.id),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: RestaurantBrand.lime,
-                            foregroundColor: RestaurantBrand.deepOlive,
-                            elevation: 0,
-                            shape: const StadiumBorder(),
-                          ),
-                          icon: const Icon(Icons.print_rounded, size: 17),
-                          label: const Text(
-                            'قبول وطباعة',
-                            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        key: ValueKey<String>('alert_transfer_${ord.id}'),
-                        onPressed: busy ? null : () => _showTransferDialog(context, ord),
-                        icon: const Icon(Icons.swap_horiz_rounded, size: 17),
-                        label: const Text(
-                          'تحويل لفرع',
-                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            );
-          }),
-        ],
-      ),
-    );
-  }
-
   Widget _buildOrderQueueCard(
     BuildContext context, {
     required OrderModel order,
@@ -591,6 +811,8 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
     final vm = widget.viewModel;
     final busy = vm.isOrderBusy(order.id);
     final stColor = RestaurantBrand.statusColor(order.status);
+    final isPending = order.status == OrderStatus.pendingAcceptance;
+    final isReturning = order.status == OrderStatus.returningToBranch;
 
     return GestureDetector(
       onTap: onTap,
@@ -601,19 +823,33 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: selectedOnTablet
-                ? RestaurantBrand.forest
-                : (order.isOverdue ? RestaurantBrand.crimson : RestaurantBrand.cardBorder),
-            width: selectedOnTablet || order.isOverdue ? 1.8 : 1.1,
+                ? RestaurantBrand.royalPurple
+                : isReturning
+                    ? RestaurantBrand.crimson
+                    : isPending
+                        ? RestaurantBrand.goldOrange
+                        : RestaurantBrand.cardBorder,
+            width: selectedOnTablet || isPending || isReturning ? 1.8 : 1.1,
           ),
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  P1Formatters.toWesternDigits('#${order.orderNumber}'),
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const Spacer(),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: stColor.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(99),
@@ -621,7 +857,11 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(RestaurantBrand.statusIcon(order.status), size: 14, color: stColor),
+                      Icon(
+                        RestaurantBrand.statusIcon(order.status),
+                        size: 14,
+                        color: stColor,
+                      ),
                       const SizedBox(width: 5),
                       Text(
                         order.status.labelAr,
@@ -634,89 +874,339 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                     ],
                   ),
                 ),
-                const Spacer(),
-                Text(
-                  order.orderNumber,
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
-                ),
               ],
             ),
-            const SizedBox(height: 8),
-            // Full customer name NEVER truncated
-            Text(
-              order.customerName,
-              softWrap: true,
-              style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+
+            // Overdue / SLA Countdown Alert Strip for Pending Orders (matching Image 03)
+            if (isPending) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: order.isOverdue
+                      ? RestaurantBrand.softCrimsonBg
+                      : RestaurantBrand.softAmberBg,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.hourglass_top_rounded,
+                      size: 15,
+                      color: order.isOverdue
+                          ? RestaurantBrand.crimson
+                          : RestaurantBrand.amber,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _formatSlaCountdown(order),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: order.isOverdue
+                              ? RestaurantBrand.crimson
+                              : RestaurantBrand.amber,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
+            // Transfer / Automatic Fallback Routing Notice
+            if (order.routingReason.contains('تحويل') ||
+                order.routingReason.contains('التحويل')) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: RestaurantBrand.softPurpleBg,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  order.routingReason,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    color: RestaurantBrand.royalPurple,
+                  ),
+                ),
+              ),
+            ],
+
+            // Returning Failed Delivery Alert Banner
+            if (isReturning) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: RestaurantBrand.softCrimsonBg,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'سبب فشل التسليم: ${order.failureReason.isNotEmpty ? order.failureReason : "غير محدد"}',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                        color: RestaurantBrand.crimson,
+                      ),
+                    ),
+                    if (order.failureNote.trim().isNotEmpty)
+                      Text(
+                        'ملاحظة المندوب: ${order.failureNote}',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: RestaurantBrand.ink,
+                        ),
+                      ),
+                    if (order.courierName != null)
+                      Text(
+                        'المندوب العائد بالطلب: ${order.courierName} (مقفول لحين تأكيد الاستلام)',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: RestaurantBrand.mutedInk,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: RestaurantBrand.surfaceBg,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          order.customerName,
+                          softWrap: true,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          '${order.deliveryArea} — ${order.deliveryStreet}',
+                          softWrap: true,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: RestaurantBrand.mutedInk,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      const Text(
+                        'COD',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          color: RestaurantBrand.mutedInk,
+                        ),
+                      ),
+                      Text(
+                        P1Formatters.formatMoneyFullPiasters(order.totalPiasters),
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w900,
+                          color: RestaurantBrand.royalPurple,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 3),
-            Text(
-              '${order.branchNameAr} · ${order.deliveryArea}، ${order.deliveryStreet}',
-              softWrap: true,
-              style: const TextStyle(fontSize: 12, color: RestaurantBrand.mutedInk),
-            ),
             const SizedBox(height: 8),
-            // Dish summary — dish names NEVER truncated
+
+            // Full Dish Names + Selected Add-ons + Item Notes!
             ...order.items.map(
               (item) => Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Text(
-                  P1Formatters.toWesternDigits('${item.qty} × ${item.nameAr}'),
-                  softWrap: true,
-                  style: const TextStyle(fontSize: 12.8, fontWeight: FontWeight.w700),
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      P1Formatters.toWesternDigits(
+                        '• ${item.qty}x ${item.nameAr} (${P1Formatters.formatMoneyFullPiasters(item.lineTotalPiasters)})',
+                      ),
+                      softWrap: true,
+                      style: const TextStyle(
+                        fontSize: 12.8,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    if (item.modsSummaryAr.isNotEmpty &&
+                        item.modsSummaryAr != 'عادي' &&
+                        item.modsSummaryAr != 'بدون إضافات')
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(start: 14),
+                        child: Text(
+                          'الإضافات: ${item.modsSummaryAr}',
+                          softWrap: true,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: RestaurantBrand.royalPurple,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    if (item.itemNote.trim().isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(start: 14),
+                        child: Text(
+                          'ملاحظة الصنف: ${item.itemNote}',
+                          softWrap: true,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: RestaurantBrand.amber,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
-            const Divider(height: 18),
-            Row(
-              children: [
-                Text(
-                  P1Formatters.formatMoneyCompactPiasters(order.totalPiasters),
+            if (order.customerNote.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'ملاحظة العميل: ${order.customerNote}',
+                  softWrap: true,
                   style: const TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w900,
-                    color: RestaurantBrand.olive,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: RestaurantBrand.amber,
                   ),
                 ),
-                const SizedBox(width: 10),
-                Text(
-                  P1Formatters.formatArabicMonthDate(order.createdAt),
-                  style: const TextStyle(fontSize: 11, color: RestaurantBrand.mutedInk),
-                ),
-                const Spacer(),
-                if (order.status == OrderStatus.pendingAcceptance)
-                  ElevatedButton.icon(
-                    key: ValueKey<String>('card_accept_${order.id}'),
-                    onPressed: busy ? null : () => vm.acceptAndPrintOrder(order.id),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: RestaurantBrand.lime,
-                      foregroundColor: RestaurantBrand.deepOlive,
-                      elevation: 0,
-                      shape: const StadiumBorder(),
-                    ),
-                    icon: const Icon(Icons.print_rounded, size: 16),
-                    label: const Text(
-                      'قبول وطباعة',
-                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-                    ),
-                  )
-                else if (order.status == OrderStatus.preparing)
-                  ElevatedButton.icon(
-                    key: ValueKey<String>('card_ready_${order.id}'),
-                    onPressed: busy ? null : () => vm.markOrderReady(order.id),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: RestaurantBrand.forest,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      shape: const StadiumBorder(),
-                    ),
-                    icon: const Icon(Icons.check_rounded, size: 16),
-                    label: const Text(
-                      'جاهز للدليفري',
-                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+              ),
+
+            const SizedBox(height: 10),
+            if (isPending)
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      key: ValueKey<String>('card_accept_${order.id}'),
+                      onPressed: busy ? null : () => vm.acceptAndPrintOrder(order.id),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: RestaurantBrand.gold,
+                        foregroundColor: RestaurantBrand.goldInk,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                      ),
+                      icon: const Icon(Icons.print_rounded, size: 17),
+                      label: const Text(
+                        'قبول وبدء التحضير',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12.5,
+                        ),
+                      ),
                     ),
                   ),
-              ],
-            ),
+                  if (vm.branches.length > 1) ...[
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      key: ValueKey<String>('card_transfer_${order.id}'),
+                      onPressed:
+                          busy ? null : () => _showTransferDialog(context, order),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 11,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                      ),
+                      child: const Text(
+                        'تحويل للفرع التالي',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              )
+            else if (order.status == OrderStatus.preparing)
+              ElevatedButton.icon(
+                key: ValueKey<String>('card_ready_${order.id}'),
+                onPressed: busy ? null : () => vm.markOrderReady(order.id),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: RestaurantBrand.royalPurple,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                ),
+                icon: const Icon(Icons.check_rounded, size: 17),
+                label: const Text(
+                  'تعيين جاهز لاستلام الدليفري',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                ),
+              )
+            else if (order.status == OrderStatus.ready)
+              Container(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                decoration: BoxDecoration(
+                  color: RestaurantBrand.softEmeraldBg,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                alignment: Alignment.center,
+                child: const Text(
+                  '✓ بانتظار استلام المندوب من الكاونتر',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: RestaurantBrand.emerald,
+                  ),
+                ),
+              )
+            else if (isReturning)
+              ElevatedButton.icon(
+                key: ValueKey<String>('card_confirm_return_${order.id}'),
+                onPressed: busy ? null : () => vm.confirmReturnedOrder(order.id),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: RestaurantBrand.crimson,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                ),
+                icon: const Icon(Icons.assignment_turned_in_rounded, size: 17),
+                label: const Text(
+                  'تأكيد استلام المرتجع وتحرير المندوب',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
+                ),
+              ),
           ],
         ),
       ),
@@ -739,11 +1229,17 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                 children: [
                   Text(
                     P1Formatters.toWesternDigits('طلب رقم ${order.orderNumber}'),
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
                   Text(
                     P1Formatters.formatArabicMonthDate(order.createdAt),
-                    style: const TextStyle(fontSize: 12, color: RestaurantBrand.mutedInk),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: RestaurantBrand.mutedInk,
+                    ),
                   ),
                 ],
               ),
@@ -764,7 +1260,7 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
               },
               icon: const Icon(Icons.receipt_long_rounded, size: 18),
               label: const Text(
-                'إيصال 80mm',
+                'بون 80mm',
                 style: TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
@@ -783,7 +1279,11 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
             children: [
               Text(
                 'الحالة الحالية: ${order.status.labelAr}',
-                style: TextStyle(fontWeight: FontWeight.w800, color: stColor, fontSize: 13.5),
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  color: stColor,
+                  fontSize: 13.5,
+                ),
               ),
               const SizedBox(height: 4),
               Text(
@@ -791,20 +1291,40 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
               ),
               Text(
-                'سبب التوجيه من السيرفر: ${order.routingReason}',
-                style: const TextStyle(fontSize: 12, color: RestaurantBrand.mutedInk),
+                'التوجيه: ${order.routingReason}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: RestaurantBrand.mutedInk,
+                ),
               ),
               if (order.acceptedBy != null && order.acceptedBy!.isNotEmpty)
                 Text(
                   'قَبِل الطلب: ${order.acceptedBy}',
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                 ),
+              if (order.failureReason.isNotEmpty)
+                Text(
+                  'سبب فشل التسليم: ${order.failureReason}${order.failureNote.isNotEmpty ? " (${order.failureNote})" : ""}',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w900,
+                    color: RestaurantBrand.crimson,
+                  ),
+                ),
+              if (order.returnedConfirmedBy != null)
+                Text(
+                  'أكد استلام المرتجع: ${order.returnedConfirmedBy}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: RestaurantBrand.emerald,
+                  ),
+                ),
             ],
           ),
         ),
         const SizedBox(height: 12),
 
-        // Action Bar
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -813,21 +1333,21 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
               ElevatedButton.icon(
                 onPressed: busy ? null : () => vm.acceptAndPrintOrder(order.id),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: RestaurantBrand.lime,
-                  foregroundColor: RestaurantBrand.deepOlive,
+                  backgroundColor: RestaurantBrand.gold,
+                  foregroundColor: RestaurantBrand.goldInk,
                   elevation: 0,
                 ),
                 icon: const Icon(Icons.print_rounded),
                 label: const Text(
-                  'قبول الطلب وطباعة الإيصال',
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                  'قبول الطلب وطباعة البون',
+                  style: TextStyle(fontWeight: FontWeight.w900),
                 ),
               ),
             if (order.status == OrderStatus.preparing)
               ElevatedButton.icon(
                 onPressed: busy ? null : () => vm.markOrderReady(order.id),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: RestaurantBrand.forest,
+                  backgroundColor: RestaurantBrand.royalPurple,
                   foregroundColor: Colors.white,
                   elevation: 0,
                 ),
@@ -837,10 +1357,26 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                   style: TextStyle(fontWeight: FontWeight.w800),
                 ),
               ),
-            if (order.status == OrderStatus.pendingAcceptance ||
-                order.status == OrderStatus.preparing)
+            if (order.status == OrderStatus.returningToBranch)
+              ElevatedButton.icon(
+                onPressed: busy ? null : () => vm.confirmReturnedOrder(order.id),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: RestaurantBrand.crimson,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                ),
+                icon: const Icon(Icons.assignment_turned_in_rounded),
+                label: const Text(
+                  'تأكيد استلام المرتجع وتحرير المندوب',
+                  style: TextStyle(fontWeight: FontWeight.w900),
+                ),
+              ),
+            if ((order.status == OrderStatus.pendingAcceptance ||
+                    order.status == OrderStatus.preparing) &&
+                vm.branches.length > 1)
               OutlinedButton.icon(
-                onPressed: busy ? null : () => _showTransferDialog(context, order),
+                onPressed:
+                    busy ? null : () => _showTransferDialog(context, order),
                 icon: const Icon(Icons.swap_horiz_rounded),
                 label: const Text(
                   'تحويل لفرع آخر',
@@ -851,7 +1387,6 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
         ),
         const SizedBox(height: 16),
 
-        // Customer & Delivery Info
         const Text(
           'بيانات العميل والتوصيل',
           style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
@@ -878,11 +1413,15 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                     children: [
                       Text(
                         P1Formatters.toWesternDigits(order.customerPhone!),
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       const Spacer(),
                       TextButton.icon(
-                        onPressed: () => ExternalLauncher.dialPhone(order.customerPhone!),
+                        onPressed: () =>
+                            ExternalLauncher.dialPhone(order.customerPhone!),
                         icon: const Icon(Icons.call_rounded, size: 16),
                         label: const Text('اتصال'),
                       ),
@@ -892,12 +1431,25 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
               Text(
                 '${order.deliveryLabel} — ${order.deliveryArea}، ${order.deliveryStreet}',
                 softWrap: true,
-                style: const TextStyle(fontSize: 12.5, color: RestaurantBrand.mutedInk),
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: RestaurantBrand.mutedInk,
+                ),
               ),
+              if (order.deliveryLandmark.trim().isNotEmpty)
+                Text(
+                  'علامة مميزة: ${order.deliveryLandmark}',
+                  softWrap: true,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: RestaurantBrand.royalPurple,
+                  ),
+                ),
               if (order.customerNote.trim().isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
-                  'ملاحظة للمطبخ: ${order.customerNote}',
+                  'ملاحظة العميل: ${order.customerNote}',
                   softWrap: true,
                   style: const TextStyle(
                     fontSize: 12.5,
@@ -911,9 +1463,8 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
         ),
         const SizedBox(height: 16),
 
-        // Exact Order Items & Full Money Breakdown
         const Text(
-          'الأصناف والتفاصيل المالية الدقيقة',
+          'الأصناف والإضافات والأسعار المثبتة وقت الطلب',
           style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 8),
@@ -934,15 +1485,34 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        P1Formatters.toWesternDigits('${item.qty} × ${item.nameAr}'),
+                        P1Formatters.toWesternDigits(
+                          '${item.qty} × ${item.nameAr}',
+                        ),
                         softWrap: true,
-                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                        ),
                       ),
                       if (item.modsSummaryAr.isNotEmpty)
                         Text(
                           item.modsSummaryAr,
                           softWrap: true,
-                          style: const TextStyle(fontSize: 12, color: RestaurantBrand.mutedInk),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: RestaurantBrand.royalPurple,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      if (item.itemNote.trim().isNotEmpty)
+                        Text(
+                          'ملاحظة الصنف: ${item.itemNote}',
+                          softWrap: true,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: RestaurantBrand.amber,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                     ],
                   ),
@@ -950,7 +1520,10 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                 const SizedBox(width: 8),
                 Text(
                   P1Formatters.formatMoneyFullPiasters(item.lineTotalPiasters),
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13,
+                  ),
                 ),
               ],
             ),
@@ -959,12 +1532,18 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
         const SizedBox(height: 6),
         _moneyDetailRow('المجموع الفرعي', order.subtotalPiasters),
         if (order.discountPiasters > 0)
-          _moneyDetailRow('الخصم (${order.voucherCode ?? "كوبون"})', -order.discountPiasters),
+          _moneyDetailRow(
+            'الخصم (${order.voucherCode ?? "كوبون"})',
+            -order.discountPiasters,
+          ),
         _moneyDetailRow('رسوم التوصيل', order.deliveryFeePiasters),
         const Divider(height: 16),
-        _moneyDetailRow('الإجمالي الكامل (نقدي عند الاستلام)', order.totalPiasters, bold: true),
+        _moneyDetailRow(
+          'الإجمالي الكامل (نقدًا عند الاستلام COD)',
+          order.totalPiasters,
+          bold: true,
+        ),
 
-        // Audit Trail
         if (order.auditLogs.isNotEmpty) ...[
           const SizedBox(height: 18),
           const Text(
@@ -988,12 +1567,18 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                       Expanded(
                         child: Text(
                           '${RestaurantBrand.auditActionLabelAr(log.action)} · ${RestaurantBrand.actorRoleLabelAr(log.actorRole)}',
-                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
                       Text(
                         P1Formatters.formatArabicMonthDate(log.createdAt),
-                        style: const TextStyle(fontSize: 10.5, color: RestaurantBrand.mutedInk),
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: RestaurantBrand.mutedInk,
+                        ),
                       ),
                     ],
                   ),
@@ -1001,7 +1586,10 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
                   Text(
                     log.reason,
                     softWrap: true,
-                    style: const TextStyle(fontSize: 12, color: RestaurantBrand.ink),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: RestaurantBrand.ink,
+                    ),
                   ),
                 ],
               ),
@@ -1027,7 +1615,10 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
             ),
           ),
           Text(
-            P1Formatters.formatMoneyFullPiasters(piasters, alwaysShowCents: bold),
+            P1Formatters.formatMoneyFullPiasters(
+              piasters,
+              alwaysShowCents: bold,
+            ),
             style: TextStyle(
               fontSize: bold ? 15 : 13,
               fontWeight: bold ? FontWeight.w900 : FontWeight.w700,

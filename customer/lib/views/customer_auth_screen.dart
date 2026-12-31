@@ -15,9 +15,10 @@ enum _CtaStage { idle, loading, success }
 bool _isTestBindingActive() =>
     WidgetsBinding.instance.runtimeType.toString().contains('Test');
 
-/// Foodie visual authentication screen wired to live [AuthGateway.login] and
-/// [AuthGateway.register] (`UserRole.customer`), with [P1AnimatedToggle] for "تذكرني",
-/// quick-fill demo customer credentials, and top cloud button for [ServerConnectionSheet].
+/// Qadora Customer authentication screen wired to live [AuthGateway.login] and
+/// [AuthGateway.register] (`UserRole.customer`), with [P1AnimatedToggle] for "تذكرني".
+/// Production-clean: zero manual server URL button, zero demo account quick-fill,
+/// and zero OTP demo code hints.
 class CustomerAuthScreen extends StatefulWidget {
   const CustomerAuthScreen({super.key});
 
@@ -118,24 +119,6 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
     });
   }
 
-  void _fillDemoCustomer() {
-    _kickScooter();
-    setState(() {
-      _mode = _CustomerAuthMode.login;
-      _phoneCtrl.text = '01000000005';
-      _passCtrl.text = 'Golden@Customer1';
-      _phoneErr = null;
-      _passErr = null;
-      _serverErr = null;
-    });
-    showFoodieToast(
-      context,
-      title: 'تم ملء بيانات العميل التجريبي',
-      subtitle: 'اضغط تسجيل الدخول للاتصال المباشر بالسيرفر',
-      icon: Icons.bolt_rounded,
-    );
-  }
-
   bool _validEgyptianPhone(String raw) {
     final normalized = P1Formatters.toWesternDigits(raw.trim());
     return RegExp(r'^01[0125]\d{8}$').hasMatch(normalized);
@@ -158,30 +141,19 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
     return score;
   }
 
-  Future<void> _openServerSheet(CustomerViewModel vm) async {
-    await ServerConnectionSheet.show(
-      context,
-      config: vm.config,
-      authGateway: vm.authGateway,
-      logger: vm.logger,
-      appTitleAr: 'جولدن جريل — تطبيق العميل',
-    );
-  }
-
   Future<void> _openOtpVerificationModal(CustomerViewModel vm) async {
     final phone = P1Formatters.toWesternDigits(_phoneCtrl.text.trim());
     if (!_validEgyptianPhone(phone)) {
       setState(() {
-        _phoneErr = 'أدخل رقم موبايل مصري صحيح (11 رقم يبدأ بـ 01) لإرسال كود التحقق';
+        _phoneErr =
+            'أدخل رقم موبايل مصري صحيح (11 رقم يبدأ بـ 01) لإرسال كود التحقق';
         _phoneShake++;
       });
       return;
     }
 
-    String? demoCode;
     try {
-      final challenge = await vm.requestIdentityOtp(phoneOverride: phone);
-      demoCode = challenge.demoCode;
+      await vm.requestIdentityOtp(phoneOverride: phone);
     } on ApiException catch (e) {
       if (!mounted) {
         return;
@@ -211,9 +183,8 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
           MediaQuery.of(sheetCtx).viewInsets.bottom + 24,
         ),
         child: IdentityVerificationCard(
-          titleAr: 'تحقق من الهوية الرقمية',
+          titleAr: 'توثيق رقم الموبايل — قدورة',
           subtitleAr: 'أدخل الكود المكون من 6 أرقام المرسل للرقم $phone',
-          demoCodeHint: demoCode,
           onVerifyCode: (code) =>
               vm.verifyIdentityOtp(code, phoneOverride: phone),
           onRequestNewCode: () async {
@@ -301,7 +272,7 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
         }
         setState(() {
           _ctaStage = _CtaStage.idle;
-          _serverErr = 'تعذر الاتصال بالسيرفر: $e';
+          _serverErr = 'تعذر الاتصال بالخدمة حاليًا، حاول مرة أخرى';
         });
       }
       return;
@@ -383,7 +354,7 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
       }
       setState(() {
         _ctaStage = _CtaStage.idle;
-        _serverErr = 'تعذر إنشاء الحساب: $e';
+        _serverErr = 'تعذر إنشاء الحساب حاليًا، حاول مرة أخرى';
       });
     }
   }
@@ -398,10 +369,10 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        backgroundColor: FoodieColors.oliveDeep,
+        backgroundColor: FoodieColors.nightPurple,
         body: Column(
           children: [
-            // Olive Gradient Header + Cloud Server Button + Floating Scooter Ring
+            // Qadora Royal Purple Header + Designated Clean Logo Slot
             AnimatedContainer(
               duration: const Duration(milliseconds: 420),
               curve: Curves.easeOutCubic,
@@ -417,9 +388,9 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                   begin: Alignment.topRight,
                   end: Alignment.bottomLeft,
                   colors: <Color>[
-                    FoodieColors.oliveDeep,
-                    FoodieColors.oliveMid,
-                    FoodieColors.oliveLight,
+                    FoodieColors.nightPurple,
+                    FoodieColors.deepPurple,
+                    FoodieColors.royalPurple,
                   ],
                 ),
               ),
@@ -437,8 +408,8 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                         shape: BoxShape.circle,
                         gradient: RadialGradient(
                           colors: <Color>[
-                            FoodieColors.lime.withValues(alpha: 0.22),
-                            FoodieColors.lime.withValues(alpha: 0.0),
+                            FoodieColors.gold.withValues(alpha: 0.24),
+                            FoodieColors.gold.withValues(alpha: 0.0),
                           ],
                         ),
                       ),
@@ -447,13 +418,12 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                   Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      // Top Cloud Server Config Bar
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
+                              horizontal: 11,
                               vertical: 5,
                             ),
                             decoration: BoxDecoration(
@@ -464,83 +434,58 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 const Icon(
-                                  Icons.verified_user_outlined,
+                                  Icons.payments_outlined,
                                   size: 14,
-                                  color: FoodieColors.lime,
+                                  color: FoodieColors.gold,
                                 ),
                                 const SizedBox(width: 5),
                                 Text(
-                                  'تطبيق العميل',
+                                  'الدفع COD فقط',
                                   style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.92),
+                                    color: Colors.white.withValues(alpha: 0.94),
                                     fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: FontWeight.w800,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              key: const ValueKey<String>('auth_server_config_btn'),
-                              onTap: () => _openServerSheet(vm),
-                              borderRadius: BorderRadius.circular(999),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 7,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: FoodieColors.lime.withValues(alpha: 0.45),
-                                  ),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.cloud_sync_rounded,
-                                      size: 17,
-                                      color: FoodieColors.lime,
-                                    ),
-                                    SizedBox(width: 6),
-                                    Text(
-                                      'رابط السيرفر',
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                          IconButton(
+                            tooltip: 'تشخيص الاتصال',
+                            onPressed: () => DiagnosticsViewerScreen.open(
+                              context,
+                              logger: vm.logger,
+                              authGateway: vm.authGateway,
+                              appTitleAr: 'قدورة — تطبيق العميل',
+                            ),
+                            icon: const Icon(
+                              Icons.monitor_heart_outlined,
+                              color: FoodieColors.gold,
+                              size: 21,
                             ),
                           ),
                         ],
                       ),
-                      SizedBox(height: isSignup ? 8 : 14),
+                      SizedBox(height: isSignup ? 6 : 12),
                       AnimatedBuilder(
                         animation: Listenable.merge(<Listenable>[
                           _ambientCtrl,
                           _scooterKickCtrl,
                         ]),
                         builder: (_, child) {
-                          final floatY = (reduceMotion || _isTestBindingActive())
-                              ? 0.0
-                              : math.sin(_ambientCtrl.value * math.pi * 2) * 4.5;
+                          final floatY =
+                              (reduceMotion || _isTestBindingActive())
+                                  ? 0.0
+                                  : math.sin(_ambientCtrl.value * math.pi * 2) *
+                                      4.0;
                           final kick = _scooterKickCtrl.value;
                           final kickDx =
-                              math.sin(kick * math.pi * 2) * 7.0 * (1 - kick);
-                          final kickRot = -math.sin(kick * math.pi) * 0.10;
+                              math.sin(kick * math.pi * 2) * 6.0 * (1 - kick);
                           final ring1 = _ambientCtrl.value;
                           final ring2 = (_ambientCtrl.value + 0.5) % 1.0;
                           return SizedBox(
-                            width: isSignup ? 74 : 86,
-                            height: isSignup ? 74 : 86,
+                            width: isSignup ? 82 : 96,
+                            height: isSignup ? 82 : 96,
                             child: Stack(
                               alignment: Alignment.center,
                               children: [
@@ -550,66 +495,39 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                                 ],
                                 Transform.translate(
                                   offset: Offset(kickDx, floatY),
-                                  child: Transform.rotate(
-                                    angle: kickRot,
-                                    child: child,
-                                  ),
+                                  child: child,
                                 ),
                               ],
                             ),
                           );
                         },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 360),
-                          width: isSignup ? 66 : 76,
-                          height: isSignup ? 66 : 76,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            gradient: const LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: <Color>[
-                                FoodieColors.limeBright,
-                                Color(0xFF8BD32C),
-                              ],
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.28),
-                                blurRadius: 24,
-                                offset: const Offset(0, 10),
-                              ),
-                            ],
-                          ),
-                          child: Icon(
-                            Icons.delivery_dining_rounded,
-                            size: isSignup ? 34 : 40,
-                            color: FoodieColors.oliveDeep,
-                          ),
+                        child: QadoraBrandMark(
+                          size: isSignup ? 66 : 76,
                         ),
                       ),
                       const SizedBox(height: 10),
                       const Text(
-                        'جولدن جريل · Foodie',
+                        'قدورة',
                         style: TextStyle(
-                          fontSize: 23,
-                          fontWeight: FontWeight.w800,
+                          fontSize: 27,
+                          fontWeight: FontWeight.w900,
                           color: Colors.white,
-                          letterSpacing: -0.3,
+                          height: 1.1,
                         ),
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 4),
                       AnimatedSwitcher(
                         duration: const Duration(milliseconds: 260),
                         child: Text(
                           isSignup
-                              ? 'أنشئ حسابك واستمتع بأقرب فرع وتوصيل سريع'
-                              : 'أكلك المفضل يوصلك سخن من أقرب فرع ليك',
+                              ? 'كشري · طواجن · كريبات · بيتزا من أقرب فرع ليك'
+                              : 'كشري وطواجن وكريبات وبيتزا يوصلك سخن لباب البيت',
                           key: ValueKey<_CustomerAuthMode>(_mode),
+                          textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 13,
-                            color: Colors.white.withValues(alpha: 0.86),
-                            fontWeight: FontWeight.w500,
+                            color: Colors.white.withValues(alpha: 0.88),
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
@@ -706,12 +624,12 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'أهلاً بيك من تاني!',
-                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                'أهلاً بيك في قدورة!',
+                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w900),
               ),
               SizedBox(height: 3),
               Text(
-                'سجّل دخولك لمتابعة طلباتك الحية والطلب من أقرب فرع',
+                'سجّل دخولك للطلب من أقرب فرع مؤهل ومتابعة مراحل التحضير الخمسة',
                 style: TextStyle(
                   fontSize: 13,
                   color: FoodieColors.textSecondary,
@@ -783,7 +701,7 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                 const Icon(
                   Icons.shield_outlined,
                   size: 19,
-                  color: FoodieColors.oliveTop,
+                  color: FoodieColors.royalPurple,
                 ),
                 const SizedBox(width: 8),
                 const Expanded(
@@ -806,7 +724,7 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
             ),
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         _StaggerIn(
           delayMs: 160,
           child: _buildMorphingCta(
@@ -814,42 +732,21 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
             onTap: () => _handleSubmit(vm),
           ),
         ),
-        const SizedBox(height: 12),
-        // Quick-fill Demo Customer Button
-        _StaggerIn(
-          delayMs: 190,
-          child: OutlinedButton.icon(
-            key: const ValueKey<String>('quick_fill_demo_customer_btn'),
-            onPressed: _fillDemoCustomer,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: FoodieColors.oliveTop,
-              backgroundColor: FoodieColors.limeSoft.withValues(alpha: 0.55),
-              side: const BorderSide(color: FoodieColors.lime, width: 1.4),
-              shape: const StadiumBorder(),
-              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
-            ),
-            icon: const Icon(Icons.bolt_rounded, size: 19),
-            label: const Text(
-              'ملء عميل تجريبي سريع (01000000005)',
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         Center(
           child: TextButton.icon(
             onPressed: () => _openOtpVerificationModal(vm),
             icon: const Icon(
               Icons.verified_user_outlined,
               size: 17,
-              color: FoodieColors.limeText,
+              color: FoodieColors.royalPurple,
             ),
             label: const Text(
               'توثيق رقم الموبايل بكود التحقق (6 أرقام)',
               style: TextStyle(
                 fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: FoodieColors.limeText,
+                fontWeight: FontWeight.w800,
+                color: FoodieColors.royalPurple,
               ),
             ),
           ),
@@ -871,8 +768,8 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
       FoodieColors.danger,
       FoodieColors.danger,
       FoodieColors.warn,
-      Color(0xFF7BC622),
-      FoodieColors.oliveMid,
+      FoodieColors.emerald,
+      FoodieColors.royalPurple,
     ];
 
     return Column(
@@ -886,11 +783,11 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
             children: [
               Text(
                 'إنشاء حساب عميل جديد',
-                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w900),
               ),
               SizedBox(height: 3),
               Text(
-                'انضم لجولدن جريل واستفد بكوبونات الخصم والتوصيل المجاني',
+                'سجّل حسابك في قدورة واطلب من أقرب فرع بالدفع النقدي عند الاستلام',
                 style: TextStyle(
                   fontSize: 13,
                   color: FoodieColors.textSecondary,
@@ -970,7 +867,7 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                         decoration: BoxDecoration(
                           color: idx < score
                               ? strengthColors[score]
-                              : const Color(0xFFE6EAE2),
+                              : FoodieColors.border,
                           borderRadius: BorderRadius.circular(99),
                         ),
                       ),
@@ -1066,18 +963,21 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                     gradient: LinearGradient(
                       colors: isSuccess
                           ? const <Color>[
-                              FoodieColors.oliveMid,
-                              FoodieColors.oliveDeep,
+                              FoodieColors.royalPurple,
+                              FoodieColors.deepPurple,
                             ]
-                          : const <Color>[Color(0xFFA7EC48), Color(0xFF8ED92D)],
+                          : const <Color>[
+                              FoodieColors.goldBright,
+                              FoodieColors.gold,
+                            ],
                     ),
                     borderRadius: BorderRadius.circular(999),
                     boxShadow: [
                       BoxShadow(
                         color: (isSuccess
-                                ? FoodieColors.oliveDeep
-                                : const Color(0xFF8ED92D))
-                            .withValues(alpha: 0.36),
+                                ? FoodieColors.royalPurple
+                                : FoodieColors.goldOrange)
+                            .withValues(alpha: 0.34),
                         blurRadius: 20,
                         offset: const Offset(0, 8),
                       ),
@@ -1121,9 +1021,9 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                           label,
                           textAlign: TextAlign.center,
                           style: const TextStyle(
-                            color: FoodieColors.limeInk,
+                            color: FoodieColors.goldInk,
                             fontSize: 16,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: FontWeight.w900,
                           ),
                         )
                       else if (_ctaStage == _CtaStage.loading)
@@ -1132,13 +1032,13 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
                           height: 22,
                           child: CircularProgressIndicator(
                             strokeWidth: 2.8,
-                            color: FoodieColors.limeInk,
+                            color: FoodieColors.goldInk,
                           ),
                         )
                       else
                         const Icon(
                           Icons.check_rounded,
-                          color: FoodieColors.lime,
+                          color: FoodieColors.gold,
                           size: 28,
                         ),
                     ],
@@ -1168,7 +1068,7 @@ class _PulseRing extends StatelessWidget {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           border: Border.all(
-            color: FoodieColors.lime.withValues(
+            color: FoodieColors.gold.withValues(
               alpha: opacity.clamp(0.0, 1.0),
             ),
             width: 1.5,
@@ -1196,9 +1096,9 @@ class _SlidingModeSwitcher extends StatelessWidget {
       height: 46,
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: const Color(0xFFF1F4EE),
+        color: FoodieColors.softPurple,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: const Color(0xFFE6EBE1)),
+        border: Border.all(color: FoodieColors.border),
       ),
       child: Stack(
         children: [
@@ -1217,7 +1117,7 @@ class _SlidingModeSwitcher extends StatelessWidget {
                   borderRadius: BorderRadius.circular(999),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
+                      color: FoodieColors.royalPurple.withValues(alpha: 0.1),
                       blurRadius: 10,
                       offset: const Offset(0, 3),
                     ),
@@ -1237,9 +1137,9 @@ class _SlidingModeSwitcher extends StatelessWidget {
                       'تسجيل الدخول',
                       style: TextStyle(
                         fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w800,
                         color: !isSignup
-                            ? FoodieColors.text
+                            ? FoodieColors.royalPurple
                             : FoodieColors.textSecondary,
                       ),
                     ),
@@ -1255,9 +1155,9 @@ class _SlidingModeSwitcher extends StatelessWidget {
                       'إنشاء حساب',
                       style: TextStyle(
                         fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w800,
                         color: isSignup
-                            ? FoodieColors.text
+                            ? FoodieColors.royalPurple
                             : FoodieColors.textSecondary,
                       ),
                     ),
@@ -1411,8 +1311,9 @@ class _LuxuryPillFieldState extends State<_LuxuryPillField>
     return AnimatedBuilder(
       animation: _shakeCtrl,
       builder: (_, child) {
-        final dx =
-            math.sin(_shakeCtrl.value * math.pi * 4) * 7.0 * (1 - _shakeCtrl.value);
+        final dx = math.sin(_shakeCtrl.value * math.pi * 4) *
+            7.0 *
+            (1 - _shakeCtrl.value);
         return Transform.translate(offset: Offset(dx, 0), child: child);
       },
       child: Column(
@@ -1433,14 +1334,14 @@ class _LuxuryPillFieldState extends State<_LuxuryPillField>
                 color: hasError
                     ? FoodieColors.danger
                     : focused
-                        ? FoodieColors.lime
+                        ? FoodieColors.royalPurple
                         : FoodieColors.fieldBorder,
                 width: focused || hasError ? 1.8 : 1.4,
               ),
               boxShadow: focused
                   ? [
                       BoxShadow(
-                        color: FoodieColors.lime.withValues(alpha: 0.22),
+                        color: FoodieColors.royalPurple.withValues(alpha: 0.14),
                         blurRadius: 12,
                         spreadRadius: 1,
                       ),
@@ -1455,7 +1356,7 @@ class _LuxuryPillFieldState extends State<_LuxuryPillField>
                   color: hasError
                       ? FoodieColors.danger
                       : focused
-                          ? FoodieColors.limeText
+                          ? FoodieColors.royalPurple
                           : FoodieColors.textMuted,
                 ),
                 const SizedBox(width: 10),
@@ -1471,8 +1372,9 @@ class _LuxuryPillFieldState extends State<_LuxuryPillField>
                             WesternDigitsTextInputFormatter(),
                           ]
                         : null,
-                    textDirection:
-                        widget.ltrInput ? TextDirection.ltr : TextDirection.rtl,
+                    textDirection: widget.ltrInput
+                        ? TextDirection.ltr
+                        : TextDirection.rtl,
                     textAlign: TextAlign.right,
                     onChanged: widget.onChanged,
                     style: const TextStyle(
@@ -1493,7 +1395,7 @@ class _LuxuryPillFieldState extends State<_LuxuryPillField>
                         fontWeight: FontWeight.w700,
                         color: hasError
                             ? FoodieColors.danger
-                            : FoodieColors.limeText,
+                            : FoodieColors.royalPurple,
                       ),
                       border: InputBorder.none,
                       contentPadding: const EdgeInsets.symmetric(vertical: 8),
@@ -1537,10 +1439,10 @@ class _ParticleBurstPainter extends CustomPainter {
     final eased = Curves.easeOutCubic.transform(progress);
     final opacity = (1.0 - progress).clamp(0.0, 1.0);
     const colors = <Color>[
-      FoodieColors.lime,
-      FoodieColors.oliveMid,
-      FoodieColors.limeBright,
-      Color(0xFFFFD54F),
+      FoodieColors.gold,
+      FoodieColors.royalPurple,
+      FoodieColors.goldBright,
+      FoodieColors.goldOrange,
     ];
     for (int i = 0; i < 14; i++) {
       final angle = (math.pi * 2 * i) / 14;

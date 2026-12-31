@@ -4,10 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:p1_shared/p1_shared.dart';
 import '../theme/courier_palette.dart';
 
-/// Dedicated 4-digit Western-digit delivery PIN confirmation card:
-/// - 4 LTR numeric digit boxes with auto-advance, backspace retreat, and clipboard paste
+/// Dedicated 4-digit Western-digit delivery PIN confirmation card (`01-courier-active-delivery.png`):
+/// - 4 LTR numeric digit boxes that ALWAYS start empty (zero PIN hint, zero demo autofill button!)
 /// - Converts any Eastern Arabic numerals into Western digits 0-9
 /// - Wrong PIN shows exact red error reason, shakes horizontally, and clears all 4 boxes
+/// - Golden CTA button with dark readable ink (`#1F1230`)
 class DeliveryPinConfirmationCard extends StatefulWidget {
   final int cashToCollectPiasters;
   final bool isSubmitting;
@@ -80,14 +81,6 @@ class _DeliveryPinConfirmationCardState
     });
     final targetIndex = digits.length >= 4 ? 3 : digits.length;
     _focusNodes[targetIndex].requestFocus();
-  }
-
-  Future<void> _pasteFromClipboard() async {
-    final clip = await Clipboard.getData(Clipboard.kTextPlain);
-    final raw = clip?.text ?? '';
-    if (raw.isNotEmpty) {
-      _distributeDigits(raw);
-    }
   }
 
   void _onBoxChanged(int index, String raw) {
@@ -164,8 +157,8 @@ class _DeliveryPinConfirmationCardState
         decoration: CourierPalette.cardDecoration(
           borderColor: hasError
               ? CourierPalette.dangerRed
-              : CourierPalette.limeVolt,
-          borderWidth: 1.8,
+              : CourierPalette.royalPurple.withValues(alpha: 0.45),
+          borderWidth: 1.7,
           radius: 22,
         ),
         child: Column(
@@ -179,14 +172,14 @@ class _DeliveryPinConfirmationCardState
                   decoration: BoxDecoration(
                     color: hasError
                         ? CourierPalette.dangerWash
-                        : CourierPalette.limeWash,
+                        : CourierPalette.purpleWash,
                     borderRadius: BorderRadius.circular(13),
                   ),
                   child: Icon(
                     Icons.pin_rounded,
                     color: hasError
                         ? CourierPalette.dangerRed
-                        : CourierPalette.forestInk,
+                        : CourierPalette.royalPurple,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -195,15 +188,15 @@ class _DeliveryPinConfirmationCardState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'كود تأكيد التسليم (4 أرقام)',
+                        'إدخال كود التسليم من العميل (4 أرقام)',
                         style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w900,
                           color: CourierPalette.bodyInk,
                         ),
                       ),
                       Text(
-                        'اطلب الكود الشفهي من العميل عند الباب بعد تحصيل $cashText',
+                        'اطلب الكود الشفهي من العميل عند التسليم وتحصيل $cashText نقدًا',
                         style: const TextStyle(
                           fontSize: 12,
                           color: CourierPalette.mutedInk,
@@ -213,19 +206,11 @@ class _DeliveryPinConfirmationCardState
                     ],
                   ),
                 ),
-                TextButton.icon(
-                  onPressed: widget.isSubmitting ? null : _pasteFromClipboard,
-                  icon: const Icon(Icons.content_paste_rounded, size: 15),
-                  label: const Text(
-                    'لصق',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-                  ),
-                ),
               ],
             ),
             const SizedBox(height: 16),
 
-            // 4 Western-digit boxes in strict LTR order
+            // 4 Empty Western-digit boxes in strict LTR order
             Directionality(
               textDirection: TextDirection.ltr,
               child: Row(
@@ -249,7 +234,7 @@ class _DeliveryPinConfirmationCardState
                         fontWeight: FontWeight.w900,
                         color: hasError
                             ? CourierPalette.dangerRed
-                            : CourierPalette.forestInk,
+                            : CourierPalette.royalPurple,
                       ),
                       decoration: InputDecoration(
                         counterText: '',
@@ -270,7 +255,7 @@ class _DeliveryPinConfirmationCardState
                         focusedBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(15),
                           borderSide: const BorderSide(
-                            color: CourierPalette.mossGreen,
+                            color: CourierPalette.royalPurple,
                             width: 2.2,
                           ),
                         ),
@@ -306,7 +291,7 @@ class _DeliveryPinConfirmationCardState
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        widget.errorMessageAr!,
+                        P1Formatters.toWesternDigits(widget.errorMessageAr!),
                         style: const TextStyle(
                           color: CourierPalette.dangerInk,
                           fontSize: 12.5,
@@ -329,10 +314,10 @@ class _DeliveryPinConfirmationCardState
                     ? _handleConfirm
                     : null,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: CourierPalette.limeVolt,
-                  foregroundColor: CourierPalette.limeInk,
-                  disabledBackgroundColor: const Color(0xFFE3E8DE),
-                  disabledForegroundColor: const Color(0xFF919A8D),
+                  backgroundColor: CourierPalette.gold,
+                  foregroundColor: CourierPalette.goldInk,
+                  disabledBackgroundColor: const Color(0xFFE5E1EE),
+                  disabledForegroundColor: const Color(0xFF938AA5),
                   elevation: 0,
                   shape: const StadiumBorder(),
                 ),
@@ -342,16 +327,16 @@ class _DeliveryPinConfirmationCardState
                         height: 19,
                         child: CircularProgressIndicator(
                           strokeWidth: 2.3,
-                          color: CourierPalette.limeInk,
+                          color: CourierPalette.goldInk,
                         ),
                       )
-                    : const Icon(Icons.verified_rounded),
+                    : const Icon(Icons.check_circle_rounded),
                 label: Text(
                   widget.isSubmitting
-                      ? 'جارٍ التحقق وتأكيد التسليم...'
-                      : 'تأكيد التسليم وتحصيل النقدية',
+                      ? 'جارٍ التحقق من السيرفر...'
+                      : 'تأكيد التسليم وتحصيل $cashText نقدًا',
                   style: const TextStyle(
-                    fontSize: 15,
+                    fontSize: 14.2,
                     fontWeight: FontWeight.w900,
                   ),
                 ),

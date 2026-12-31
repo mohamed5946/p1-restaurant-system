@@ -4,7 +4,7 @@ import 'package:p1_shared/p1_shared.dart';
 import '../../printer/receipt_printer_gateway.dart';
 import '../../theme/restaurant_theme.dart';
 
-/// Realistic 80mm thermal paper slip preview modal with direct TCP 9100 print/re-print & copy.
+/// Realistic 80mm thermal paper slip preview modal in Qadora identity with direct TCP 9100 print/re-print & copy.
 class ThermalReceiptPreviewDialog extends StatelessWidget {
   final ThermalReceiptModel receipt;
   final ReceiptSpoolerController spooler;
@@ -37,13 +37,23 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
     );
   }
 
-  static ThermalReceiptModel buildFromOrder(OrderModel order, {String printerIp = '', int printerPort = 9100}) {
+  static ThermalReceiptModel buildFromOrder(
+    OrderModel order, {
+    String printerIp = '',
+    int printerPort = 9100,
+  }) {
     if (order.receipt != null) {
       return order.receipt!;
     }
     const divider = '----------------------------------------';
+    final landmarkSuffix = order.deliveryLandmark.trim().isNotEmpty
+        ? ' (${order.deliveryLandmark.trim()})'
+        : '';
+    final fullAddress =
+        '${order.deliveryLabel} — ${order.deliveryArea}، ${order.deliveryStreet}$landmarkSuffix';
+
     final lines = <String>[
-      '        جولدن جريل - GOLDEN GRILL',
+      '              مطاعم قدورة - QADORA',
       '  ${order.branchNameAr}',
       '  ${order.branchAddressAr}',
       divider,
@@ -51,19 +61,24 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
       'العميل: ${order.customerName}',
       if (order.customerPhone != null && order.customerPhone!.isNotEmpty)
         'موبايل: ${order.customerPhone}',
-      'العنوان: ${order.deliveryLabel} — ${order.deliveryArea}، ${order.deliveryStreet}',
+      'العنوان: $fullAddress',
       divider,
     ];
     for (final item in order.items) {
       final lineMoney = P1Formatters.formatMoneyFullPiasters(item.lineTotalPiasters);
       lines.add('${item.qty}x ${item.nameAr}  [$lineMoney]');
-      if (item.modsSummaryAr.trim().isNotEmpty && item.modsSummaryAr.trim() != 'عادي') {
+      if (item.modsSummaryAr.trim().isNotEmpty &&
+          item.modsSummaryAr.trim() != 'عادي' &&
+          item.modsSummaryAr.trim() != 'بدون إضافات') {
         lines.add('   + ${item.modsSummaryAr}');
+      }
+      if (item.itemNote.trim().isNotEmpty) {
+        lines.add('   * ملاحظة الصنف: ${item.itemNote.trim()}');
       }
     }
     if (order.customerNote.trim().isNotEmpty) {
       lines.add(divider);
-      lines.add('ملاحظة: ${order.customerNote}');
+      lines.add('ملاحظة الطلب: ${order.customerNote}');
     }
     lines.add(divider);
     lines.add('المجموع الفرعي: ${P1Formatters.formatMoneyFullPiasters(order.subtotalPiasters)}');
@@ -74,9 +89,9 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
       'التوصيل: ${order.deliveryFeePiasters == 0 ? "مجاني" : P1Formatters.formatMoneyFullPiasters(order.deliveryFeePiasters)}',
     );
     final totalText = P1Formatters.formatMoneyFullPiasters(order.totalPiasters);
-    lines.add('الإجمالي المطلوب (نقدي): $totalText');
+    lines.add('الإجمالي المطلوب نقدًا (COD): $totalText');
     lines.add(divider);
-    lines.add('  شكرًا لطلبكم من جولدن جريل');
+    lines.add('    شكرًا لطلبكم من قدورة - بالهنا والشفا');
 
     return ThermalReceiptModel(
       orderNumber: order.orderNumber,
@@ -84,7 +99,7 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
       branchAddressAr: order.branchAddressAr,
       customerName: order.customerName,
       customerPhone: order.customerPhone ?? '',
-      deliveryAddressAr: '${order.deliveryLabel} — ${order.deliveryArea}، ${order.deliveryStreet}',
+      deliveryAddressAr: fullAddress,
       customerNote: order.customerNote,
       printerIp: printerIp,
       printerPort: printerPort,
@@ -106,12 +121,12 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: 410, maxHeight: 660),
           child: Container(
             decoration: BoxDecoration(
-              color: const Color(0xFFFAF9F2),
+              color: const Color(0xFFFAF9F5),
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0xFFDAD6C8), width: 1.4),
+              border: Border.all(color: RestaurantBrand.cardBorder, width: 1.4),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.22),
+                  color: Colors.black.withValues(alpha: 0.24),
                   blurRadius: 28,
                   offset: const Offset(0, 14),
                 ),
@@ -121,18 +136,17 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Top thermal roll header
                 Container(
                   padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
                   decoration: const BoxDecoration(
-                    color: RestaurantBrand.deepOlive,
+                    color: RestaurantBrand.royalPurple,
                     borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
                   ),
                   child: Row(
                     children: [
                       const Icon(
                         Icons.receipt_long_rounded,
-                        color: RestaurantBrand.lime,
+                        color: RestaurantBrand.gold,
                         size: 21,
                       ),
                       const SizedBox(width: 8),
@@ -142,7 +156,7 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
                           children: [
                             Text(
                               P1Formatters.toWesternDigits(
-                                'معاينة إيصال حراري 80mm · ${receipt.orderNumber}',
+                                'معاينة إيصال قدورة 80mm · ${receipt.orderNumber}',
                               ),
                               style: const TextStyle(
                                 color: Colors.white,
@@ -161,7 +175,7 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
                                 return Text(
                                   P1Formatters.toWesternDigits('ESC/POS TCP · $ip'),
                                   style: const TextStyle(
-                                    color: Color(0xFFC5D6A7),
+                                    color: Color(0xFFE5DAF5),
                                     fontSize: 11.5,
                                   ),
                                 );
@@ -177,8 +191,6 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
                     ],
                   ),
                 ),
-
-                // Realistic 80mm paper body
                 Flexible(
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.all(18),
@@ -187,7 +199,7 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: const Color(0xFFE5E2D7)),
+                        border: Border.all(color: RestaurantBrand.cardBorder),
                       ),
                       child: SelectableText(
                         previewText,
@@ -196,20 +208,18 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
                           fontSize: 12.8,
                           height: 1.55,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF1A1D18),
+                          color: RestaurantBrand.ink,
                         ),
                       ),
                     ),
                   ),
                 ),
-
-                // Action footer
                 Container(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
                   decoration: const BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.vertical(bottom: Radius.circular(16)),
-                    border: Border(top: BorderSide(color: Color(0xFFE5E2D7))),
+                    border: Border(top: BorderSide(color: RestaurantBrand.cardBorder)),
                   ),
                   child: AnimatedBuilder(
                     animation: spooler,
@@ -259,8 +269,8 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
                                       }
                                     },
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: RestaurantBrand.lime,
-                                foregroundColor: RestaurantBrand.deepOlive,
+                                backgroundColor: RestaurantBrand.gold,
+                                foregroundColor: RestaurantBrand.goldInk,
                                 elevation: 0,
                                 padding: const EdgeInsets.symmetric(vertical: 12),
                                 shape: const StadiumBorder(),
@@ -276,7 +286,7 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
                                 spooler.isBusy
                                     ? 'جارٍ الإرسال للطابعة...'
                                     : 'طباعة على 80mm الآن',
-                                style: const TextStyle(fontWeight: FontWeight.w800),
+                                style: const TextStyle(fontWeight: FontWeight.w900),
                               ),
                             ),
                           ),

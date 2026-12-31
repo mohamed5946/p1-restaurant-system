@@ -55,7 +55,8 @@ class DiagEntry {
   });
 }
 
-/// Scrubs JWTs, Bearer tokens, passwords, PINs, OTPs, and API keys before any entry enters memory or UI.
+/// Scrubs JWTs, Bearer tokens, passwords, PINs, OTPs, API keys, and server host URLs
+/// before any entry enters memory or is exported from Diagnostics.
 class SecretRedactor {
   const SecretRedactor._();
 
@@ -67,11 +68,15 @@ class SecretRedactor {
     r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',
   );
   static final RegExp _sensitiveJsonFieldRegex = RegExp(
-    r'"(password|token|jwt|secret|authorization|delivery_pin|deliveryPin|pin|code|demoCode)"\s*:\s*"[^"]*"',
+    r'"(password|token|jwt|secret|bootstrapSecret|authorization|delivery_pin|deliveryPin|pin|code|demoCode)"\s*:\s*"[^"]*"',
     caseSensitive: false,
   );
   static final RegExp _sensitiveKeyValRegex = RegExp(
     r'(password|token|secret|api_key|apikey|pin|otp)=([^&\s]+)',
+    caseSensitive: false,
+  );
+  static final RegExp _urlHostRegex = RegExp(
+    r'https?://[^\s"<>]+',
     caseSensitive: false,
   );
 
@@ -87,11 +92,12 @@ class SecretRedactor {
       _sensitiveKeyValRegex,
       (m) => '${m.group(1)}=[REDACTED]',
     );
+    clean = clean.replaceAll(_urlHostRegex, '[CLOUD_ENDPOINT]');
     return P1Formatters.toWesternDigits(clean);
   }
 }
 
-/// Categorized in-app diagnostics ring-buffer with strict secret redaction.
+/// Categorized in-app diagnostics ring-buffer with strict secret & URL redaction.
 class DiagnosticsLogger extends ChangeNotifier {
   final int maxEntries;
   final List<DiagEntry> _entries = <DiagEntry>[];

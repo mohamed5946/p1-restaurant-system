@@ -4,40 +4,45 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:p1_shared/p1_shared.dart';
 
-/// Preserves Foodie's exact visual identity: olive gradient header, electric lime accents,
-/// soft neutral cards, dark floating toast, and parabolic fly-to-cart overlay.
+/// Qadora Customer visual palette:
+/// Royal Purple (`#5E2299`), Deep Purple (`#342F50`), Golden Yellow (`#FAAE09`)
+/// with dark readable ink (`#1F1230`), warm golden orange (`#EA9508`),
+/// soft neutral cards, dark purple toast, and parabolic fly-to-cart overlay.
 class FoodieColors {
   const FoodieColors._();
 
-  static const Color oliveTop = Color(0xFF4C6224);
-  static const Color oliveBottom = Color(0xFF384A18);
-  static const Color oliveDeep = Color(0xFF293811);
-  static const Color oliveMid = Color(0xFF43581E);
-  static const Color oliveLight = Color(0xFF5C762B);
+  static const Color royalPurple = QadoraPalette.royalPurple;
+  static const Color deepPurple = QadoraPalette.deepPurple;
+  static const Color nightPurple = QadoraPalette.plumDark;
+  static const Color midPurple = QadoraPalette.midPurple;
+  static const Color softPurple = QadoraPalette.purpleWash;
 
-  static const Color lime = Color(0xFF9BE03F);
-  static const Color limeBright = Color(0xFFB2F054);
-  static const Color limeSoft = Color(0xFFEEFAD8);
-  static const Color limeInk = Color(0xFF172706);
-  static const Color limeText = Color(0xFF4F8C12);
+  static const Color gold = QadoraPalette.gold;
+  static const Color goldBright = Color(0xFFFFC02E);
+  static const Color goldOrange = QadoraPalette.goldOrange;
+  static const Color goldSoft = QadoraPalette.goldWash;
+  static const Color goldInk = QadoraPalette.goldInk;
 
-  static const Color bg = Color(0xFFF6F7F9);
+  static const Color emerald = QadoraPalette.emerald;
+  static const Color emeraldSoft = QadoraPalette.emeraldWash;
+
+  static const Color bg = QadoraPalette.surfaceBg;
   static const Color surface = Color(0xFFFFFFFF);
-  static const Color fieldBg = Color(0xFFF4F6F2);
-  static const Color fieldBorder = Color(0xFFE4E8E0);
+  static const Color fieldBg = QadoraPalette.fieldBg;
+  static const Color fieldBorder = QadoraPalette.cardBorder;
 
-  static const Color text = Color(0xFF151912);
-  static const Color textSecondary = Color(0xFF687066);
-  static const Color textMuted = Color(0xFF98A096);
-  static const Color border = Color(0xFFECEEF1);
+  static const Color text = QadoraPalette.titleInk;
+  static const Color textSecondary = QadoraPalette.mutedInk;
+  static const Color textMuted = Color(0xFF8E849E);
+  static const Color border = QadoraPalette.cardBorder;
 
-  static const Color darkToast = Color(0xFF1E2319);
-  static const Color danger = Color(0xFFE5484D);
-  static const Color dangerSoft = Color(0xFFFFF1F1);
-  static const Color warn = Color(0xFFF59E0B);
-  static const Color gold = Color(0xFFF5A623);
+  static const Color darkToast = QadoraPalette.plumDark;
+  static const Color danger = QadoraPalette.crimson;
+  static const Color dangerSoft = QadoraPalette.crimsonWash;
+  static const Color warn = QadoraPalette.amber;
+  static const Color warnSoft = QadoraPalette.amberWash;
 
-  static Color parseHexColor(String hex, {Color fallback = limeText}) {
+  static Color parseHexColor(String hex, {Color fallback = royalPurple}) {
     final cleaned = hex.trim().replaceFirst('#', '');
     if (cleaned.length == 6) {
       final rgb = int.tryParse(cleaned, radix: 16);
@@ -53,32 +58,35 @@ class FoodieColors {
     return fallback;
   }
 
-  static IconData categoryIconFor(String iconKey) {
-    switch (iconKey.trim().toLowerCase()) {
-      case 'all':
-        return Icons.restaurant_rounded;
-      case 'burger':
-        return Icons.lunch_dining_rounded;
-      case 'pizza':
-        return Icons.local_pizza_rounded;
-      case 'chicken':
-        return Icons.kebab_dining_rounded;
-      case 'grill':
-        return Icons.outdoor_grill_rounded;
-      case 'sides':
-        return Icons.tapas_rounded;
-      case 'dessert':
-        return Icons.bakery_dining_rounded;
-      case 'drinks':
-        return Icons.local_drink_rounded;
-      default:
-        return Icons.fastfood_rounded;
-    }
+  static IconData categoryIconFor(String iconKey) => qadoraCategoryIcon(iconKey);
+}
+
+IconData qadoraCategoryIcon(String iconKey) {
+  switch (iconKey.trim().toLowerCase()) {
+    case 'all':
+      return Icons.restaurant_menu_rounded;
+    case 'koshary':
+      return Icons.rice_bowl_rounded;
+    case 'tagine':
+      return Icons.soup_kitchen_rounded;
+    case 'crepe':
+      return Icons.brunch_dining_rounded;
+    case 'pizza':
+      return Icons.local_pizza_rounded;
+    case 'addons':
+    case 'sides':
+      return Icons.tapas_rounded;
+    case 'dessert':
+      return Icons.bakery_dining_rounded;
+    case 'drinks':
+      return Icons.local_drink_rounded;
+    default:
+      return Icons.restaurant_rounded;
   }
 }
 
 // ============================================================================
-// REUSABLE FOODIE VISUAL PRIMITIVES
+// REUSABLE QADORA CUSTOMER VISUAL PRIMITIVES
 // ============================================================================
 
 class FoodImage extends StatelessWidget {
@@ -100,32 +108,32 @@ class FoodImage extends StatelessWidget {
     final trimmed = url.trim();
     if (trimmed.isEmpty) {
       return Container(
-        color: fallbackBg ?? const Color(0xFFF2F4F2),
+        color: fallbackBg ?? FoodieColors.softPurple,
         alignment: Alignment.center,
-        child: Icon(fallbackIcon, size: 32, color: FoodieColors.oliveTop),
+        child: Icon(fallbackIcon, size: 34, color: FoodieColors.royalPurple),
       );
     }
     return Image.network(
       trimmed,
       fit: fit,
       errorBuilder: (_, _, _) => Container(
-        color: fallbackBg ?? const Color(0xFFF2F4F2),
+        color: fallbackBg ?? FoodieColors.softPurple,
         alignment: Alignment.center,
-        child: Icon(fallbackIcon, size: 32, color: FoodieColors.oliveTop),
+        child: Icon(fallbackIcon, size: 34, color: FoodieColors.royalPurple),
       ),
       loadingBuilder: (_, child, progress) {
         if (progress == null) {
           return child;
         }
         return Container(
-          color: fallbackBg ?? const Color(0xFFF2F4F2),
+          color: fallbackBg ?? FoodieColors.softPurple,
           alignment: Alignment.center,
           child: const SizedBox(
             width: 18,
             height: 18,
             child: CircularProgressIndicator(
               strokeWidth: 2,
-              color: FoodieColors.lime,
+              color: FoodieColors.gold,
             ),
           ),
         );
@@ -159,7 +167,7 @@ class FoodieAnimatedBadge extends StatelessWidget {
         constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
         padding: const EdgeInsets.symmetric(horizontal: 5),
         decoration: BoxDecoration(
-          color: FoodieColors.lime,
+          color: FoodieColors.gold,
           borderRadius: BorderRadius.circular(999),
           border: Border.all(color: borderColor, width: 2),
         ),
@@ -167,9 +175,9 @@ class FoodieAnimatedBadge extends StatelessWidget {
         child: Text(
           P1Formatters.toWesternDigits('$count'),
           style: const TextStyle(
-            color: FoodieColors.limeInk,
+            color: FoodieColors.goldInk,
             fontSize: 10,
-            fontWeight: FontWeight.w800,
+            fontWeight: FontWeight.w900,
           ),
         ),
       ),
@@ -177,11 +185,11 @@ class FoodieAnimatedBadge extends StatelessWidget {
   }
 }
 
-/// Multi-select option indicator used strictly for dish customization multi-choice pickers.
-class FoodieOptionCheckbox extends StatelessWidget {
-  final bool checked;
+/// Multi-select choice pill badge used strictly for dish add-on selection (not an on/off setting).
+class QadoraOptionMultiIndicator extends StatelessWidget {
+  final bool selected;
 
-  const FoodieOptionCheckbox({super.key, required this.checked});
+  const QadoraOptionMultiIndicator({super.key, required this.selected});
 
   @override
   Widget build(BuildContext context) {
@@ -191,17 +199,25 @@ class FoodieOptionCheckbox extends StatelessWidget {
       width: 22,
       height: 22,
       decoration: BoxDecoration(
-        color: checked ? FoodieColors.lime : Colors.transparent,
-        borderRadius: BorderRadius.circular(7),
+        color: selected ? FoodieColors.gold : Colors.transparent,
+        shape: BoxShape.circle,
         border: Border.all(
-          color: checked ? FoodieColors.lime : const Color(0xFFCFD5CD),
+          color: selected ? FoodieColors.goldOrange : const Color(0xFFCFC7DC),
           width: 2,
         ),
       ),
       alignment: Alignment.center,
-      child: checked
-          ? const Icon(Icons.check_rounded, size: 15, color: FoodieColors.limeInk)
-          : null,
+      child: selected
+          ? const Icon(
+              Icons.check_rounded,
+              size: 14,
+              color: FoodieColors.goldInk,
+            )
+          : const Icon(
+              Icons.add_rounded,
+              size: 13,
+              color: FoodieColors.textMuted,
+            ),
     );
   }
 }
@@ -219,10 +235,10 @@ class FoodieOptionRadio extends StatelessWidget {
       width: 22,
       height: 22,
       decoration: BoxDecoration(
-        color: selected ? FoodieColors.lime : Colors.transparent,
+        color: selected ? FoodieColors.royalPurple : Colors.transparent,
         shape: BoxShape.circle,
         border: Border.all(
-          color: selected ? FoodieColors.lime : const Color(0xFFCFD5CD),
+          color: selected ? FoodieColors.royalPurple : const Color(0xFFCFC7DC),
           width: 2,
         ),
       ),
@@ -235,7 +251,7 @@ class FoodieOptionRadio extends StatelessWidget {
           width: 8,
           height: 8,
           decoration: const BoxDecoration(
-            color: Colors.white,
+            color: FoodieColors.gold,
             shape: BoxShape.circle,
           ),
         ),
@@ -270,7 +286,7 @@ class FoodieFloatCircleButton extends StatelessWidget {
         height: 38,
         decoration: BoxDecoration(
           color: shaded
-              ? const Color(0xFFF3F5F7)
+              ? FoodieColors.softPurple
               : Colors.white.withValues(alpha: 0.92),
           shape: BoxShape.circle,
         ),
@@ -285,7 +301,7 @@ class FoodieFloatCircleButton extends StatelessWidget {
 }
 
 // ============================================================================
-// DARK FLOATING TOAST OVERLAY (Cancellable Timer -> Safe in Widget Tests)
+// DARK PURPLE FLOATING TOAST OVERLAY (Cancellable Timer -> Safe in Widget Tests)
 // ============================================================================
 
 OverlayEntry? _activeFoodieToastEntry;
@@ -311,7 +327,8 @@ void showFoodieToast(
   entry = OverlayEntry(
     builder: (_) => _FoodieDarkToastWidget(
       title: P1Formatters.toWesternDigits(title),
-      subtitle: subtitle != null ? P1Formatters.toWesternDigits(subtitle) : null,
+      subtitle:
+          subtitle != null ? P1Formatters.toWesternDigits(subtitle) : null,
       icon: icon,
       onDismissed: () {
         if (_activeFoodieToastEntry == entry) {
@@ -388,7 +405,7 @@ class _FoodieDarkToastWidgetState extends State<_FoodieDarkToastWidget>
     return Positioned(
       left: 16,
       right: 16,
-      bottom: bottomInset + 92,
+      bottom: bottomInset + 96,
       child: Directionality(
         textDirection: TextDirection.rtl,
         child: Material(
@@ -400,10 +417,16 @@ class _FoodieDarkToastWidgetState extends State<_FoodieDarkToastWidget>
               child: GestureDetector(
                 onTap: widget.onDismissed,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 11,
+                  ),
                   decoration: BoxDecoration(
                     color: FoodieColors.darkToast,
                     borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: FoodieColors.gold.withValues(alpha: 0.35),
+                    ),
                     boxShadow: [
                       BoxShadow(
                         color: Colors.black.withValues(alpha: 0.28),
@@ -418,13 +441,13 @@ class _FoodieDarkToastWidgetState extends State<_FoodieDarkToastWidget>
                         width: 30,
                         height: 30,
                         decoration: const BoxDecoration(
-                          color: FoodieColors.lime,
+                          color: FoodieColors.gold,
                           shape: BoxShape.circle,
                         ),
                         child: Icon(
                           widget.icon,
                           size: 17,
-                          color: FoodieColors.limeInk,
+                          color: FoodieColors.goldInk,
                         ),
                       ),
                       const SizedBox(width: 11),
@@ -446,7 +469,7 @@ class _FoodieDarkToastWidgetState extends State<_FoodieDarkToastWidget>
                               Text(
                                 widget.subtitle!,
                                 style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.75),
+                                  color: Colors.white.withValues(alpha: 0.78),
                                   fontSize: 11.5,
                                 ),
                               ),
@@ -592,11 +615,11 @@ class _FlyingDishArcState extends State<_FlyingDishArc>
                     height: 56,
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
-                      color: Colors.white,
+                      color: FoodieColors.gold,
                       shape: BoxShape.circle,
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.24),
+                          color: FoodieColors.royalPurple.withValues(alpha: 0.3),
                           blurRadius: 16,
                           offset: const Offset(0, 6),
                         ),

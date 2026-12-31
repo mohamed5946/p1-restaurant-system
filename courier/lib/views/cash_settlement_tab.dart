@@ -55,21 +55,21 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
         summary?.settlements ?? const <CourierSettlementModel>[];
 
     return RefreshIndicator(
-      color: CourierPalette.forestInk,
-      backgroundColor: CourierPalette.limeVolt,
+      color: CourierPalette.royalPurple,
+      backgroundColor: Colors.white,
       onRefresh: vm.refreshCashSummary,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 116),
         children: [
-          // 1. Big Hero Unsettled COD Ledger Card
+          // 1. Hero Unsettled COD Custody Card
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
                 colors: <Color>[
-                  CourierPalette.forestInk,
-                  CourierPalette.forestMid,
+                  CourierPalette.nightPurple,
+                  CourierPalette.royalPurple,
                 ],
                 begin: AlignmentDirectional.topStart,
                 end: AlignmentDirectional.bottomEnd,
@@ -77,7 +77,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
               borderRadius: BorderRadius.circular(24),
               boxShadow: [
                 BoxShadow(
-                  color: CourierPalette.forestInk.withValues(alpha: 0.20),
+                  color: CourierPalette.royalPurple.withValues(alpha: 0.22),
                   blurRadius: 20,
                   offset: const Offset(0, 8),
                 ),
@@ -92,12 +92,12 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                       width: 44,
                       height: 44,
                       decoration: BoxDecoration(
-                        color: CourierPalette.limeVolt,
+                        color: CourierPalette.gold,
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: const Icon(
                         Icons.account_balance_wallet_rounded,
-                        color: CourierPalette.limeInk,
+                        color: CourierPalette.goldInk,
                         size: 24,
                       ),
                     ),
@@ -107,19 +107,19 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'عهدة النقدية المحصّلة (غير المسوّاة)',
+                            'عهدة الكاش المحصّلة — قدورة',
                             style: TextStyle(
-                              color: Color(0xFFC5D5B5),
+                              color: Color(0xFFDCD3EE),
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                           SizedBox(height: 2),
                           Text(
-                            'دفتر تحصيل الدفع عند الاستلام',
+                            'الطلبات المسلّمة فقط (بدون المرتجعات)',
                             style: TextStyle(
                               color: Colors.white,
-                              fontSize: 15.5,
+                              fontSize: 15,
                               fontWeight: FontWeight.w900,
                             ),
                           ),
@@ -131,7 +131,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                       onPressed: vm.isCashBusy ? null : vm.refreshCashSummary,
                       icon: const Icon(
                         Icons.refresh_rounded,
-                        color: CourierPalette.limeVolt,
+                        color: CourierPalette.gold,
                       ),
                     ),
                   ],
@@ -141,7 +141,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                   key: const ValueKey<String>('unsettled_cash_amount_text'),
                   P1Formatters.formatMoneyFullPiasters(unsettledCash),
                   style: const TextStyle(
-                    color: CourierPalette.limeVolt,
+                    color: CourierPalette.gold,
                     fontSize: 28,
                     fontWeight: FontWeight.w900,
                   ),
@@ -152,7 +152,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                     'عدد الطلبات المسلّمة بانتظار التسوية: $unsettledCount طلبات',
                   ),
                   style: const TextStyle(
-                    color: Color(0xFFD5E2C8),
+                    color: Color(0xFFE0D7F2),
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
                   ),
@@ -170,7 +170,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'تسوية نهاية الوردية',
+                  'تسوية عهدة الكاش مع الفرع',
                   style: TextStyle(
                     fontSize: 15.5,
                     fontWeight: FontWeight.w900,
@@ -179,7 +179,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'عند تسليم النقدية المحصّلة لخزنة الفرع، سجّل التسوية لتصفير العهدة وحفظ الإيصال في السجل.',
+                  'عند تسليم النقدية المحصّلة لخزنة الفرع، سجّل التسوية لتصفير العهدة وحفظ العملية في سجل التدقيق.',
                   style: TextStyle(
                     fontSize: 12.5,
                     color: CourierPalette.mutedInk,
@@ -194,8 +194,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                   maxLines: 2,
                   minLines: 1,
                   decoration: const InputDecoration(
-                    hintText:
-                        'ملاحظات الوردية (اختياري — مثال: تسليم لخزنة فرع مدينة نصر)',
+                    hintText: 'ملاحظات تسليم العهدة لخزنة الفرع (اختياري)',
                     prefixIcon: Icon(Icons.edit_note_rounded),
                   ),
                 ),
@@ -247,10 +246,10 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                         ? null
                         : _submitSettlement,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: CourierPalette.limeVolt,
-                      foregroundColor: CourierPalette.limeInk,
-                      disabledBackgroundColor: const Color(0xFFE4E8DF),
-                      disabledForegroundColor: const Color(0xFF8C9588),
+                      backgroundColor: CourierPalette.gold,
+                      foregroundColor: CourierPalette.goldInk,
+                      disabledBackgroundColor: const Color(0xFFE5E1EE),
+                      disabledForegroundColor: const Color(0xFF938AA5),
                       elevation: 0,
                       shape: const StadiumBorder(),
                     ),
@@ -260,14 +259,14 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                             height: 18,
                             child: CircularProgressIndicator(
                               strokeWidth: 2.2,
-                              color: CourierPalette.limeInk,
+                              color: CourierPalette.goldInk,
                             ),
                           )
                         : const Icon(Icons.task_alt_rounded),
                     label: Text(
                       vm.isSettling
                           ? 'جارٍ تسجيل التسوية...'
-                          : 'تسجيل تسوية نهاية اليوم',
+                          : 'تسجيل تسوية النقدية الآن',
                       style: const TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w900,
@@ -280,7 +279,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
           ),
           const SizedBox(height: 18),
 
-          // 3. Unsettled Delivered Orders List (verifying customer phone is redacted!)
+          // 3. Unsettled Delivered Orders List
           Text(
             P1Formatters.toWesternDigits(
               'الطلبات المسلّمة غير المسوّاة (${unsettledOrders.length})',
@@ -300,7 +299,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                 children: [
                   Icon(
                     Icons.check_circle_outline_rounded,
-                    color: CourierPalette.mossGreen,
+                    color: CourierPalette.successGreen,
                   ),
                   SizedBox(width: 10),
                   Expanded(
@@ -360,13 +359,13 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                                 vertical: 4,
                               ),
                               decoration: BoxDecoration(
-                                color: CourierPalette.forestInk,
+                                color: CourierPalette.royalPurple,
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Text(
-                                P1Formatters.toWesternDigits(orderNo),
+                                P1Formatters.toWesternDigits('#$orderNo'),
                                 style: const TextStyle(
-                                  color: CourierPalette.limeVolt,
+                                  color: CourierPalette.gold,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w900,
                                 ),
@@ -391,7 +390,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                               style: const TextStyle(
                                 fontSize: 14.5,
                                 fontWeight: FontWeight.w900,
-                                color: CourierPalette.mossGreen,
+                                color: CourierPalette.royalPurple,
                               ),
                             ),
                           ],
@@ -412,12 +411,12 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                                   ? Icons.privacy_tip_outlined
                                   : Icons.shield_outlined,
                               size: 15,
-                              color: CourierPalette.mossGreen,
+                              color: CourierPalette.royalPurple,
                             ),
                             const SizedBox(width: 6),
                             const Expanded(
                               child: Text(
-                                'مخفي بعد التسليم لحماية خصوصية العميل',
+                                'رقم العميل مخفي بعد التسليم لحماية الخصوصية',
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w800,
@@ -436,7 +435,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
 
           const SizedBox(height: 18),
 
-          // 4. Past Settlements History List with Arabic Month Dates
+          // 4. Past Settlements History List
           Text(
             P1Formatters.toWesternDigits(
               'سجل التسويات السابقة (${settlements.length})',
@@ -481,7 +480,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                             const Icon(
                               Icons.receipt_long_rounded,
                               size: 19,
-                              color: CourierPalette.forestInk,
+                              color: CourierPalette.royalPurple,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
@@ -501,7 +500,7 @@ class _CashSettlementTabState extends State<CashSettlementTab> {
                               style: const TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w900,
-                                color: CourierPalette.forestInk,
+                                color: CourierPalette.royalPurple,
                               ),
                             ),
                           ],

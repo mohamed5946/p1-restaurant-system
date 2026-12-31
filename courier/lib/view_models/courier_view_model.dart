@@ -1,21 +1,24 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:p1_shared/p1_shared.dart';
 import '../services/courier_location_service.dart';
 
 /// SOLID Single Responsibility & Dependency Inversion:
-/// Coordinates Courier state via injected AuthGateway, CourierOperationsGateway,
-/// ServerConfigController, DiagnosticsLogger, and CourierLocationProvider — zero direct HTTP.
-class CourierViewModel extends ChangeNotifier {
+/// Coordinates Courier state via injected [AuthGateway], [CourierOperationsGateway],
+/// optional [RealtimeEventsGateway], [ServerConfigController], [DiagnosticsLogger],
+/// and [CourierLocationProvider] — zero direct HTTP.
+class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   final ServerConfigController config;
   final AuthGateway authGateway;
   final CourierOperationsGateway courierGateway;
+  final RealtimeEventsGateway? eventsGateway;
   final DiagnosticsLogger logger;
   final CourierLocationProvider locationProvider;
   final Duration? autoPollInterval;
 
   int _currentTabIndex = 0;
   bool _workspaceBootstrapped = false;
+  bool _appInForeground = true;
 
   // Auth state
   bool _isAuthBusy = false;
@@ -36,8 +39,9 @@ class CourierViewModel extends ChangeNotifier {
   List<OrderModel> _myOrders = const <OrderModel>[];
   OrderModel? _lastDeliveredOrder;
 
-  // 4-digit PIN confirmation state
+  // 4-digit PIN confirmation & failed-delivery state
   bool _isDeliveringPin = false;
+  bool _isReportingFailure = false;
   String? _pinErrorAr;
 
   // Cash summary & settlement state
@@ -47,9 +51,7 @@ class CourierViewModel extends ChangeNotifier {
   String? _settlementSuccessAr;
   CourierCashSummaryModel? _cashSummary;
 
-  // Identity OTP verification state
-  String? _otpDemoHint;
-
+  int _lastEventCursor = 0;
   Timer? _pollTimer;
   bool _disposed = false;
 
@@ -57,6 +59,7 @@ class CourierViewModel extends ChangeNotifier {
     required this.config,
     required this.authGateway,
     required this.courierGateway,
+    this.eventsGateway,
     required this.logger,
     CourierLocationProvider? locationProvider,
     this.autoPollInterval,
@@ -64,8 +67,20 @@ class CourierViewModel extends ChangeNotifier {
            locationProvider ?? const GeolocatorCourierLocationProvider() {
     _syncCoordinatesFromUser();
     config.addListener(_handleConfigChanged);
+    WidgetsBinding.instance.addObserver(this);
     if (config.isLoggedIn) {
-      _configurePolling();
+      _configureRealtimeSync();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    if (_appInForeground == active) return;
+    _appInForeground = active;
+    _configureRealtimeSync();
+    if (active && config.isLoggedIn) {
+      unawaited(refreshWorkspace(silent: true));
     }
   }
 
@@ -89,10 +104,13 @@ class CourierViewModel extends ChangeNotifier {
   List<OrderModel> get readyOrders => _readyOrders;
   List<OrderModel> get myOrders => _myOrders;
 
-  /// Returns the courier's single active `outForDelivery` order, if any.
+  /// Returns the courier's single active order:
+  /// EITHER `outForDelivery` OR `returningToBranch` (courier remains locked on the
+  /// order until the branch confirms receipt of the returned order!).
   OrderModel? get activeOrder {
     for (final order in _myOrders) {
-      if (order.status == OrderStatus.outForDelivery) {
+      if (order.status == OrderStatus.outForDelivery ||
+          order.status == OrderStatus.returningToBranch) {
         return order;
       }
     }
@@ -116,6 +134,7 @@ class CourierViewModel extends ChangeNotifier {
   }
 
   bool get isDeliveringPin => _isDeliveringPin;
+  bool get isReportingFailure => _isReportingFailure;
   String? get pinErrorAr => _pinErrorAr;
 
   bool get isCashBusy => _isCashBusy;
@@ -123,8 +142,6 @@ class CourierViewModel extends ChangeNotifier {
   String? get settlementErrorAr => _settlementErrorAr;
   String? get settlementSuccessAr => _settlementSuccessAr;
   CourierCashSummaryModel? get cashSummary => _cashSummary;
-
-  String? get otpDemoHint => _otpDemoHint;
 
   void _safeNotify() {
     if (!_disposed) {
@@ -147,27 +164,62 @@ class CourierViewModel extends ChangeNotifier {
       _workspaceBootstrapped = false;
     } else {
       _syncCoordinatesFromUser();
-      _configurePolling();
+      _configureRealtimeSync();
     }
     _safeNotify();
   }
 
-  void _configurePolling() {
+  void _configureRealtimeSync() {
     _pollTimer?.cancel();
     _pollTimer = null;
     final interval = autoPollInterval;
-    if (interval == null || !config.isLoggedIn) return;
+    if (interval == null || !config.isLoggedIn || !_appInForeground) return;
     _pollTimer = Timer.periodic(interval, (_) {
-      if (config.isLoggedIn && !_isLoadingOrders && !_isDeliveringPin) {
-        unawaited(refreshWorkspace(silent: true));
+      if (config.isLoggedIn &&
+          _appInForeground &&
+          !_isLoadingOrders &&
+          !_isDeliveringPin &&
+          !_isReportingFailure) {
+        unawaited(_pumpEventsOrRefresh());
       }
     });
+  }
+
+  Future<void> _pumpEventsOrRefresh() async {
+    final gw = eventsGateway;
+    if (gw != null) {
+      try {
+        final feed = await gw.fetchEventsFeed(sinceSeq: _lastEventCursor);
+        if (feed.events.isNotEmpty) {
+          final hadCursor = _lastEventCursor > 0;
+          _lastEventCursor = feed.latestSeq;
+          await refreshWorkspace(silent: true);
+          if (hadCursor) {
+            final isReadyAlert = feed.events.any(
+              (e) => e.eventType == 'order.ready',
+            );
+            unawaited(
+              QadoraAlertCue.play(
+                isReadyAlert ? 'urgent_order' : 'order_update',
+              ),
+            );
+          }
+        } else if (feed.latestSeq > _lastEventCursor) {
+          _lastEventCursor = feed.latestSeq;
+        }
+        return;
+      } catch (_) {
+        // Fallback to direct refresh on transient feed failure
+      }
+    }
+    await refreshWorkspace(silent: true);
   }
 
   @override
   void dispose() {
     _disposed = true;
     _pollTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     config.removeListener(_handleConfigChanged);
     super.dispose();
   }
@@ -210,13 +262,13 @@ class CourierViewModel extends ChangeNotifier {
     await refreshWorkspace(silent: false);
   }
 
-  /// Enforces privacy guarantee: once an order is `delivered` or `cancelled`,
-  /// customerPhone is ALWAYS wiped to null and `customerPhoneRedacted` is true.
+  /// Enforces strict privacy guarantee:
+  /// - `deliveryPin` is ALWAYS null for couriers
+  /// - `customerPhone` is ONLY visible during `outForDelivery` (redacted before pickup on `ready`
+  ///   AND after `delivered`, `returningToBranch`, `returnedToBranch`, or `cancelled`).
   OrderModel _sanitizeCourierOrder(OrderModel raw) {
     final shouldRedact =
-        raw.status == OrderStatus.delivered ||
-        raw.status == OrderStatus.cancelled ||
-        raw.customerPhoneRedacted;
+        raw.status != OrderStatus.outForDelivery || raw.customerPhoneRedacted;
     if (!shouldRedact && raw.deliveryPin == null) {
       return raw;
     }
@@ -240,6 +292,7 @@ class CourierViewModel extends ChangeNotifier {
       deliveryLabel: raw.deliveryLabel,
       deliveryStreet: raw.deliveryStreet,
       deliveryArea: raw.deliveryArea,
+      deliveryLandmark: raw.deliveryLandmark,
       deliveryLat: raw.deliveryLat,
       deliveryLng: raw.deliveryLng,
       status: raw.status,
@@ -258,6 +311,13 @@ class CourierViewModel extends ChangeNotifier {
       isOverdue: raw.isOverdue,
       createdAt: raw.createdAt,
       deliveredAt: raw.deliveredAt,
+      cancelledAt: raw.cancelledAt,
+      cancelReason: raw.cancelReason,
+      failedAt: raw.failedAt,
+      failureReason: raw.failureReason,
+      failureNote: raw.failureNote,
+      returnedConfirmedAt: raw.returnedConfirmedAt,
+      returnedConfirmedBy: raw.returnedConfirmedBy,
       items: raw.items,
       auditLogs: raw.auditLogs,
       receipt: raw.receipt,
@@ -304,7 +364,7 @@ class CourierViewModel extends ChangeNotifier {
       _currentTabIndex = 0;
       _workspaceBootstrapped = true;
       _isAuthBusy = false;
-      _configurePolling();
+      _configureRealtimeSync();
       _safeNotify();
 
       await refreshWorkspace(silent: true);
@@ -314,9 +374,9 @@ class CourierViewModel extends ChangeNotifier {
       _authErrorAr = e.messageAr;
       _safeNotify();
       return false;
-    } catch (e) {
+    } catch (_) {
       _isAuthBusy = false;
-      _authErrorAr = 'تعذر تسجيل الدخول: $e';
+      _authErrorAr = 'تعذر الاتصال بالخدمة حاليًا، حاول مرة أخرى';
       _safeNotify();
       return false;
     }
@@ -365,7 +425,7 @@ class CourierViewModel extends ChangeNotifier {
       _currentTabIndex = 0;
       _workspaceBootstrapped = true;
       _isAuthBusy = false;
-      _configurePolling();
+      _configureRealtimeSync();
       _safeNotify();
 
       await refreshWorkspace(silent: true);
@@ -375,9 +435,9 @@ class CourierViewModel extends ChangeNotifier {
       _authErrorAr = e.messageAr;
       _safeNotify();
       return false;
-    } catch (e) {
+    } catch (_) {
       _isAuthBusy = false;
-      _authErrorAr = 'تعذر إنشاء حساب المندوب: $e';
+      _authErrorAr = 'تعذر إنشاء حساب المندوب حاليًا، حاول مرة أخرى';
       _safeNotify();
       return false;
     }
@@ -396,7 +456,7 @@ class CourierViewModel extends ChangeNotifier {
     _pinErrorAr = null;
     _settlementErrorAr = null;
     _settlementSuccessAr = null;
-    _otpDemoHint = null;
+    _lastEventCursor = 0;
     await config.clearSession();
     _safeNotify();
   }
@@ -429,6 +489,9 @@ class CourierViewModel extends ChangeNotifier {
           lng: _currentLng,
         );
         _readyOrders = ready.map(_sanitizeCourierOrder).toList();
+      } else {
+        // Offline couriers do NOT receive ready orders
+        _readyOrders = const <OrderModel>[];
       }
     } on ApiException catch (e) {
       _operationErrorAr = e.messageAr;
@@ -464,15 +527,9 @@ class CourierViewModel extends ChangeNotifier {
             lng: _currentLng,
           );
           await config.updateUser(updatedUser);
-        } catch (_) {
-          // Non-fatal if presence update fails while refreshing ready list
-        }
+        } catch (_) {}
       } else {
-        logger.info(
-          DiagCategory.routing,
-          'تشغيل بدون GPS حي',
-          gps.statusAr,
-        );
+        logger.info(DiagCategory.routing, 'تشغيل بدون GPS حي', gps.statusAr);
       }
 
       await refreshOrdersOnly(silent: true);
@@ -483,7 +540,7 @@ class CourierViewModel extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Orders Workspace, Single-Active-Order Pickup & 4-Digit PIN Delivery
+  // 3. Orders Workspace, Single-Active-Order Pickup, 4-Digit PIN & Failed Return
   // ---------------------------------------------------------------------------
 
   Future<void> refreshWorkspace({bool silent = false}) async {
@@ -496,7 +553,12 @@ class CourierViewModel extends ChangeNotifier {
 
     try {
       final results = await Future.wait<Object>(<Future<Object>>[
-        courierGateway.listReadyOrders(lat: _currentLat, lng: _currentLng),
+        isOnline
+            ? courierGateway.listReadyOrders(
+                lat: _currentLat,
+                lng: _currentLng,
+              )
+            : Future<List<OrderModel>>.value(const <OrderModel>[]),
         courierGateway.listMyCourierOrders(),
         courierGateway.fetchCashSummary(),
       ]);
@@ -530,10 +592,17 @@ class CourierViewModel extends ChangeNotifier {
       _safeNotify();
     }
     try {
-      final results = await Future.wait<List<OrderModel>>(<Future<List<OrderModel>>>[
-        courierGateway.listReadyOrders(lat: _currentLat, lng: _currentLng),
-        courierGateway.listMyCourierOrders(),
-      ]);
+      final results = await Future.wait<List<OrderModel>>(
+        <Future<List<OrderModel>>>[
+          isOnline
+              ? courierGateway.listReadyOrders(
+                  lat: _currentLat,
+                  lng: _currentLng,
+                )
+              : Future<List<OrderModel>>.value(const <OrderModel>[]),
+          courierGateway.listMyCourierOrders(),
+        ],
+      );
       _readyOrders = results[0].map(_sanitizeCourierOrder).toList();
       _myOrders = results[1].map(_sanitizeCourierOrder).toList();
     } on ApiException catch (e) {
@@ -550,7 +619,8 @@ class CourierViewModel extends ChangeNotifier {
     }
   }
 
-  /// Picks up a ready order with STRICT single-active-order enforcement.
+  /// Picks up a ready order with STRICT single-active-order enforcement
+  /// across both `out_for_delivery` and `returning_to_branch`.
   Future<bool> pickupOrder(
     String orderId, {
     bool jumpToActiveTab = true,
@@ -558,10 +628,14 @@ class CourierViewModel extends ChangeNotifier {
     _operationErrorAr = null;
 
     if (hasActiveOrder) {
-      final currentNo = activeOrder!.orderNumber;
-      _operationErrorAr = P1Formatters.toWesternDigits(
-        'لديك طلب نشط حاليًا ($currentNo) — سلّمه أولًا لاستلام طلب جديد',
-      );
+      final active = activeOrder!;
+      _operationErrorAr = active.status == OrderStatus.returningToBranch
+          ? P1Formatters.toWesternDigits(
+              'لديك طلب مرتجع (${active.orderNumber}) — سلّم المرتجع للفرع ويؤكد استلامه أولًا لتحرير حسابك',
+            )
+          : P1Formatters.toWesternDigits(
+              'لديك طلب نشط حاليًا (${active.orderNumber}) — سلّمه أولًا لاستلام طلب جديد',
+            );
       logger.warn(
         DiagCategory.order,
         'رفض استلام طلب ثانٍ',
@@ -614,7 +688,7 @@ class CourierViewModel extends ChangeNotifier {
   }
 
   /// Confirms customer delivery using the 4-digit PIN given verbally at the door.
-  /// Immediately marks the order `delivered` and masks/redacts the customer's phone number.
+  /// Immediately marks the order `delivered` and redacts the customer's phone number.
   Future<bool> confirmDeliveryWithPin(String rawPin) async {
     final pin = P1Formatters.toWesternDigits(rawPin).trim();
     if (!RegExp(r'^\d{4}$').hasMatch(pin)) {
@@ -624,8 +698,8 @@ class CourierViewModel extends ChangeNotifier {
     }
 
     final current = activeOrder;
-    if (current == null) {
-      _pinErrorAr = 'لا يوجد طلب نشط حاليًا لتأكيد تسليمه';
+    if (current == null || current.status != OrderStatus.outForDelivery) {
+      _pinErrorAr = 'لا يوجد طلب قيد التوصيل حاليًا لتأكيد تسليمه';
       _safeNotify();
       return false;
     }
@@ -658,20 +732,22 @@ class CourierViewModel extends ChangeNotifier {
       );
       _safeNotify();
 
-      // Refresh cash ledger and ready orders right after delivery
       try {
         final results = await Future.wait<Object>(<Future<Object>>[
           courierGateway.fetchCashSummary(),
-          courierGateway.listReadyOrders(lat: _currentLat, lng: _currentLng),
+          isOnline
+              ? courierGateway.listReadyOrders(
+                  lat: _currentLat,
+                  lng: _currentLng,
+                )
+              : Future<List<OrderModel>>.value(const <OrderModel>[]),
         ]);
         _cashSummary = results[0] as CourierCashSummaryModel;
         _readyOrders = (results[1] as List<OrderModel>)
             .map(_sanitizeCourierOrder)
             .toList();
         _safeNotify();
-      } catch (_) {
-        // Primary delivery state is already updated cleanly
-      }
+      } catch (_) {}
       return true;
     } on ApiException catch (e) {
       _isDeliveringPin = false;
@@ -686,6 +762,68 @@ class CourierViewModel extends ChangeNotifier {
     } catch (e) {
       _isDeliveringPin = false;
       _pinErrorAr = 'تعذر تأكيد التسليم: $e';
+      _safeNotify();
+      return false;
+    }
+  }
+
+  /// Reports a failed delivery with a mandatory reason:
+  /// - Transitions order to `returning_to_branch`
+  /// - Immediately redacts `customerPhone`
+  /// - Keeps courier LOCKED on this order (`hasActiveOrder == true`) until branch confirms receipt
+  /// - Adds ZERO cash to courier COD custody!
+  Future<bool> reportFailedDelivery({
+    required String reason,
+    String note = '',
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      _operationErrorAr = 'اختر سبب فشل التسليم بشكل إلزامي قبل إرجاع الطلب';
+      _safeNotify();
+      return false;
+    }
+
+    final current = activeOrder;
+    if (current == null || current.status != OrderStatus.outForDelivery) {
+      _operationErrorAr = 'لا يوجد طلب خارج للتوصيل حاليًا';
+      _safeNotify();
+      return false;
+    }
+
+    if (_isReportingFailure) return false;
+    _isReportingFailure = true;
+    _operationErrorAr = null;
+    _pinErrorAr = null;
+    _safeNotify();
+
+    try {
+      final returningRaw = await courierGateway.reportDeliveryFailed(
+        orderId: current.id,
+        reason: cleanReason,
+        note: note.trim(),
+      );
+      final returningOrder = _sanitizeCourierOrder(returningRaw);
+
+      _myOrders = _myOrders
+          .map((o) => o.id == current.id ? returningOrder : o)
+          .toList();
+      _isReportingFailure = false;
+
+      logger.warn(
+        DiagCategory.order,
+        'تسجيل فشل توصيل وإرجاع للفرع (${returningOrder.orderNumber})',
+        'السبب: $cleanReason — المندوب مقفول على الطلب حتى تأكيد الفرع',
+      );
+      _safeNotify();
+      return true;
+    } on ApiException catch (e) {
+      _isReportingFailure = false;
+      _operationErrorAr = e.messageAr;
+      _safeNotify();
+      return false;
+    } catch (e) {
+      _isReportingFailure = false;
+      _operationErrorAr = 'تعذر تسجيل إرجاع الطلب: $e';
       _safeNotify();
       return false;
     }
@@ -768,7 +906,6 @@ class CourierViewModel extends ChangeNotifier {
         phone: user.phone,
         purpose: 'identity_verify',
       );
-      _otpDemoHint = res.demoCode;
       _safeNotify();
       return res;
     } on ApiException catch (e) {

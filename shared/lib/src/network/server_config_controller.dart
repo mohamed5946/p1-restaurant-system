@@ -4,52 +4,72 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../diagnostics/diagnostics_logger.dart';
 import '../models/domain_models.dart';
 
+/// Full production Cloudflare Worker endpoint compiled into all 3 apps at build time.
+/// `--dart-define=P1_API_URL=...` is strictly reserved for future white-label build-time overrides.
 const String kDefaultCloudflareApiUrl = String.fromEnvironment(
   'P1_API_URL',
-  defaultValue: 'https://p1-restaurant-api.workers.dev',
+  defaultValue: 'https://p1-restaurant-api.ma4670156.workers.dev',
 );
 
-/// Manages editable Cloudflare Server Base URL, persisted AuthSession, and local JSON cache.
-/// Allows Selena to set the live Cloudflare Worker URL directly inside any app without rebuilding.
+/// Validates that a compiled server URL is non-empty, HTTPS, and has a complete domain host.
+String validateCompiledServerUrl(String raw) {
+  var trimmed = raw.trim();
+  while (trimmed.endsWith('/')) {
+    trimmed = trimmed.substring(0, trimmed.length - 1);
+  }
+  final uri = Uri.tryParse(trimmed);
+  if (trimmed.isEmpty ||
+      uri == null ||
+      uri.scheme.toLowerCase() != 'https' ||
+      uri.host.trim().isEmpty ||
+      !uri.host.contains('.')) {
+    throw StateError(
+      'Invalid build-time P1_API_URL: must be a complete https:// domain URL.',
+    );
+  }
+  return trimmed;
+}
+
+/// Manages build-time pinned Server Base URL, persisted AuthSession, and local JSON cache.
+/// - Runtime server URL editing is completely disabled and removed from production UI.
+/// - Any legacy `${storagePrefix}_base_url` stored by older app versions is ignored and purged on load.
 class ServerConfigController extends ChangeNotifier {
   final String storagePrefix;
   final DiagnosticsLogger logger;
+  final String _compiledBaseUrl;
 
-  String _baseUrl = kDefaultCloudflareApiUrl;
   AuthSession? _session;
   bool _initialized = false;
 
   ServerConfigController({
     required this.storagePrefix,
     required this.logger,
-  });
+    String? buildTimeUrlOverride,
+  }) : _compiledBaseUrl = validateCompiledServerUrl(
+          buildTimeUrlOverride ?? kDefaultCloudflareApiUrl,
+        );
 
-  String get baseUrl => _baseUrl;
+  String get baseUrl => _compiledBaseUrl;
   AuthSession? get session => _session;
   String? get authToken => _session?.token;
   UserModel? get currentUser => _session?.user;
   bool get isLoggedIn => _session != null && _session!.token.isNotEmpty;
   bool get initialized => _initialized;
 
-  static String normalizeBaseUrl(String raw) {
-    var trimmed = raw.trim();
-    while (trimmed.endsWith('/')) {
-      trimmed = trimmed.substring(0, trimmed.length - 1);
-    }
-    if (trimmed.isEmpty) return kDefaultCloudflareApiUrl;
-    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-      trimmed = 'https://$trimmed';
-    }
-    return trimmed;
-  }
-
   Future<void> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedUrl = prefs.getString('${storagePrefix}_base_url');
-      if (savedUrl != null && savedUrl.trim().isNotEmpty) {
-        _baseUrl = normalizeBaseUrl(savedUrl);
+      // Migration: unconditionally ignore and purge any stale saved URL from older builds!
+      final legacyKey = '${storagePrefix}_base_url';
+      if (prefs.containsKey(legacyKey)) {
+        await prefs.remove(legacyKey);
+        logger.info(
+          DiagCategory.cache,
+          'ترقية إعدادات الاتصال',
+          'تم مسح إعداد قديم محفوظ واعتماد الاتصال السحابي المضمّن وقت البناء',
+        );
       }
+
       final rawSession = prefs.getString('${storagePrefix}_auth_session');
       if (rawSession != null && rawSession.isNotEmpty) {
         final decoded = jsonDecode(rawSession) as Map<String, dynamic>;
@@ -60,8 +80,8 @@ class ServerConfigController extends ChangeNotifier {
       }
       logger.info(
         DiagCategory.cache,
-        'تهيئة الإعدادات المحلية',
-        'تم تحميل رابط السيرفر ($_baseUrl) وحالة الجلسة (${isLoggedIn ? "مسجل" : "زائر"})',
+        'تهيئة الجلسة المحلية',
+        'حالة الجلسة الحالية: ${isLoggedIn ? "مسجل الدخول" : "غير مسجل"}',
       );
     } catch (e) {
       logger.warn(
@@ -73,19 +93,6 @@ class ServerConfigController extends ChangeNotifier {
       _initialized = true;
       notifyListeners();
     }
-  }
-
-  Future<void> updateBaseUrl(String nextUrl) async {
-    final normalized = normalizeBaseUrl(nextUrl);
-    _baseUrl = normalized;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('${storagePrefix}_base_url', normalized);
-    logger.info(
-      DiagCategory.network,
-      'تحديث عنوان السيرفر',
-      'العنوان الجديد: $normalized',
-    );
-    notifyListeners();
   }
 
   Future<void> saveSession(AuthSession session, {bool persist = true}) async {

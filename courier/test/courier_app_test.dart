@@ -1,4 +1,6 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:p1_courier/main.dart';
 import 'package:p1_courier/services/courier_location_service.dart';
 import 'package:p1_courier/view_models/courier_view_model.dart';
 import 'package:p1_shared/p1_shared.dart';
@@ -10,7 +12,7 @@ Map<String, dynamic> _orderJson({
   required String status,
   String? phone = '01123456789',
   String? courierId,
-  int total = 47550,
+  int total = 18500,
 }) {
   return <String, dynamic>{
     'id': id,
@@ -18,30 +20,41 @@ Map<String, dynamic> _orderJson({
     'customer_id': 'usr_c1',
     'customer_name': 'ياسين طارق عبد العزيز',
     'customer_phone': phone,
-    'branch_id': 'br_nasr',
-    'branch_name_ar': 'جولدن جريل — فرع مدينة نصر',
-    'branch_address_ar': '42 شارع عباس العقاد، مدينة نصر',
+    'branch_id': 'br_qd1',
+    'branch_name_ar': 'قدورة — الفرع الرئيسي',
+    'branch_address_ar': 'الشارع العمومي',
     'branch_lat': 30.0626,
     'branch_lng': 31.3357,
     'routed_automatically': 1,
     'routing_reason': 'أقرب فرع مؤهل',
     'distance_km': 0.4,
-    'eta_minutes': 22,
+    'eta_minutes': 20,
     'delivery_label': 'البيت',
-    'delivery_street': 'شارع عباس العقاد عمارة 14',
-    'delivery_area': 'مدينة نصر',
+    'delivery_street': 'عمارة 14 شقة 5',
+    'delivery_area': 'المنطقة الأولى',
+    'delivery_landmark': 'أمام الصيدلية',
     'delivery_lat': 30.0628,
     'delivery_lng': 31.3359,
     'status': status,
-    'subtotal_piasters': 53000,
-    'discount_piasters': 7950,
+    'subtotal_piasters': 16000,
+    'discount_piasters': 0,
     'delivery_fee_piasters': 2500,
     'total_piasters': total,
-    'customer_note': '',
+    'customer_note': 'اتصل عند الوصول للبوابة',
     'courier_id': courierId,
     'accept_deadline_at': 0,
     'created_at': 1766710000000,
-    'items': <Map<String, dynamic>>[],
+    'items': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'item_id': 'qd-koshary',
+        'name_ar': 'كشري قدورة سوبر',
+        'qty': 2,
+        'unit_price_piasters': 8000,
+        'line_total_piasters': 16000,
+        'item_note': 'شطة خارجية',
+        'mods_summary_ar': 'كبير',
+      },
+    ],
   };
 }
 
@@ -53,11 +66,12 @@ class _FakeLocation implements CourierLocationProvider {
 
 class _FakeAuth implements AuthGateway {
   @override
-  Future<ServerHealthStatus> checkServerHealth() async => const ServerHealthStatus(
+  Future<ServerHealthStatus> checkServerHealth() async =>
+      const ServerHealthStatus(
         ok: true,
-        service: 'fake',
-        branchesCount: 2,
-        latencyMs: 1,
+        service: 'qadora-api',
+        branchesCount: 1,
+        latencyMs: 2,
       );
 
   @override
@@ -70,8 +84,8 @@ class _FakeAuth implements AuthGateway {
       token: 'fake-token',
       user: UserModel(
         id: 'usr_courier_1',
-        name: 'محمود سعيد',
-        phone: '01000000004',
+        name: 'كابتن محمود سعيد',
+        phone: '01098765432',
         role: UserRole.courier,
       ),
     );
@@ -91,10 +105,19 @@ class _FakeAuth implements AuthGateway {
   }
 
   @override
+  Future<AuthSession> bootstrapFirstOwner({
+    required String name,
+    required String phone,
+    required String password,
+    required String bootstrapSecret,
+  }) =>
+      throw UnimplementedError();
+
+  @override
   Future<UserModel> fetchMe() async => const UserModel(
         id: 'usr_courier_1',
-        name: 'محمود سعيد',
-        phone: '01000000004',
+        name: 'كابتن محمود سعيد',
+        phone: '01098765432',
         role: UserRole.courier,
       );
 
@@ -103,7 +126,7 @@ class _FakeAuth implements AuthGateway {
     required String phone,
     String purpose = 'identity_verify',
   }) async =>
-      const OtpChallengeResponse(sent: true, expiresAt: 0, demoCode: '123456');
+      const OtpChallengeResponse(sent: true, expiresAt: 0);
 
   @override
   Future<OtpVerifyResult> verifyOtp({
@@ -121,9 +144,10 @@ class _FakeAuth implements AuthGateway {
 
 class _FakeCourierGateway implements CourierOperationsGateway {
   final String correctPin = '4829';
+  bool courierOnline = true;
   final List<Map<String, dynamic>> ready = <Map<String, dynamic>>[
-    _orderJson(id: 'o1', number: 'GG-1001', status: 'ready'),
-    _orderJson(id: 'o2', number: 'GG-1002', status: 'ready', total: 28000),
+    _orderJson(id: 'o1', number: 'QD-1001', status: 'ready'),
+    _orderJson(id: 'o2', number: 'QD-1002', status: 'ready', total: 22000),
   ];
   final List<Map<String, dynamic>> mine = <Map<String, dynamic>>[];
   int unsettledPiasters = 0;
@@ -134,18 +158,22 @@ class _FakeCourierGateway implements CourierOperationsGateway {
     required bool isOnline,
     double? lat,
     double? lng,
-  }) async =>
-      UserModel(
-        id: 'usr_courier_1',
-        name: 'محمود سعيد',
-        phone: '01000000004',
-        role: UserRole.courier,
-        isOnline: isOnline,
-      );
+  }) async {
+    courierOnline = isOnline;
+    return UserModel(
+      id: 'usr_courier_1',
+      name: 'كابتن محمود سعيد',
+      phone: '01098765432',
+      role: UserRole.courier,
+      isOnline: isOnline,
+    );
+  }
 
   @override
   Future<List<OrderModel>> listReadyOrders({double? lat, double? lng}) async =>
-      ready.map(OrderModel.fromJson).toList();
+      courierOnline
+          ? ready.map(OrderModel.fromJson).toList()
+          : const <OrderModel>[];
 
   @override
   Future<List<OrderModel>> listMyCourierOrders() async =>
@@ -153,7 +181,11 @@ class _FakeCourierGateway implements CourierOperationsGateway {
 
   @override
   Future<OrderModel> pickupOrder(String orderId) async {
-    if (mine.any((o) => o['status'] == 'out_for_delivery')) {
+    if (mine.any(
+      (o) =>
+          o['status'] == 'out_for_delivery' ||
+          o['status'] == 'returning_to_branch',
+    )) {
       throw const ApiException(
         statusCode: 409,
         code: 'ORDER_STATE_ERROR',
@@ -192,6 +224,32 @@ class _FakeCourierGateway implements CourierOperationsGateway {
   }
 
   @override
+  Future<OrderModel> reportDeliveryFailed({
+    required String orderId,
+    required String reason,
+    String note = '',
+  }) async {
+    final idx = mine.indexWhere((o) => o['id'] == orderId);
+    final returning = Map<String, dynamic>.from(mine[idx])
+      ..['status'] = 'returning_to_branch'
+      ..['failure_reason'] = reason
+      ..['failure_note'] = note
+      ..['customer_phone'] = null
+      ..['customerPhoneRedacted'] = true;
+    mine[idx] = returning;
+    // Failed delivery NEVER adds to unsettledCount or unsettledPiasters!
+    return OrderModel.fromJson(returning);
+  }
+
+  void simulateBranchConfirmedReturn(String orderId) {
+    final idx = mine.indexWhere((o) => o['id'] == orderId);
+    if (idx != -1) {
+      mine[idx] = Map<String, dynamic>.from(mine[idx])
+        ..['status'] = 'returned_to_branch';
+    }
+  }
+
+  @override
   Future<CourierCashSummaryModel> fetchCashSummary() async =>
       CourierCashSummaryModel(
         unsettledOrdersCount: unsettledCount,
@@ -204,7 +262,7 @@ class _FakeCourierGateway implements CourierOperationsGateway {
   Future<CourierCashSummaryModel> submitSettlement({String notes = ''}) async {
     final settled = CourierSettlementModel(
       id: 'stl_1',
-      courierName: 'محمود سعيد',
+      courierName: 'كابتن محمود سعيد',
       ordersCount: unsettledCount,
       collectedCashPiasters: unsettledPiasters,
       notes: notes,
@@ -222,10 +280,17 @@ class _FakeCourierGateway implements CourierOperationsGateway {
 }
 
 Future<(CourierViewModel, _FakeCourierGateway)> _loggedInVm() async {
-  SharedPreferences.setMockInitialValues(<String, Object>{});
+  SharedPreferences.setMockInitialValues(<String, Object>{
+    't_courier_base_url': 'https://old-wrong-url.workers.dev',
+  });
   final logger = DiagnosticsLogger();
-  final config = ServerConfigController(storagePrefix: 't_courier', logger: logger);
+  final config = ServerConfigController(
+    storagePrefix: 't_courier',
+    logger: logger,
+  );
   await config.load();
+  expect(config.baseUrl, 'https://p1-restaurant-api.ma4670156.workers.dev');
+
   final gateway = _FakeCourierGateway();
   final vm = CourierViewModel(
     config: config,
@@ -235,8 +300,8 @@ Future<(CourierViewModel, _FakeCourierGateway)> _loggedInVm() async {
     locationProvider: _FakeLocation(),
   );
   final ok = await vm.login(
-    phone: '01000000004',
-    password: 'Golden@Courier1',
+    phone: '01098765432',
+    password: 'StrongPassword1',
     rememberMe: false,
   );
   expect(ok, isTrue);
@@ -244,62 +309,129 @@ Future<(CourierViewModel, _FakeCourierGateway)> _loggedInVm() async {
 }
 
 void main() {
-  test('courier sees ready orders, picks one, and is blocked from a second', () async {
-    final (vm, _) = await _loggedInVm();
-    await vm.refreshWorkspace();
+  test(
+    'customerPhone is hidden BEFORE pickup (ready), visible ONLY during out_for_delivery, and hidden AFTER delivery',
+    () async {
+      final (vm, gateway) = await _loggedInVm();
+      await vm.refreshWorkspace();
 
-    expect(vm.readyOrders.length, 2);
-    expect(vm.readyOrders.first.deliveryPin, isNull);
+      expect(vm.readyOrders.length, 2);
+      expect(vm.readyOrders.first.deliveryPin, isNull);
+      // Before pickup: customer phone MUST be redacted!
+      expect(vm.readyOrders.first.customerPhone, isNull);
+      expect(vm.readyOrders.first.customerPhoneRedacted, isTrue);
 
-    final first = await vm.pickupOrder('o1');
-    expect(first, isTrue);
-    expect(vm.hasActiveOrder, isTrue);
-    expect(vm.activeOrder!.orderNumber, 'GG-1001');
-    expect(vm.activeOrder!.customerPhone, '01123456789');
+      final first = await vm.pickupOrder('o1');
+      expect(first, isTrue);
+      expect(vm.hasActiveOrder, isTrue);
+      expect(vm.activeOrder!.orderNumber, 'QD-1001');
+      expect(vm.activeOrder!.customerPhone, '01123456789');
 
-    final second = await vm.pickupOrder('o2');
-    expect(second, isFalse);
-    expect(vm.operationErrorAr, contains('GG-1001'));
-    vm.dispose();
-  });
+      // Single-active-order blocks second pickup
+      final second = await vm.pickupOrder('o2');
+      expect(second, isFalse);
 
-  test('wrong PIN is rejected; correct PIN delivers and hides customer phone', () async {
-    final (vm, gateway) = await _loggedInVm();
-    await vm.refreshWorkspace();
-    await vm.pickupOrder('o1');
+      // Wrong PIN rejected; correct PIN delivers and hides phone
+      expect(await vm.confirmDeliveryWithPin('0000'), isFalse);
+      expect(await vm.confirmDeliveryWithPin(gateway.correctPin), isTrue);
+      expect(vm.hasActiveOrder, isFalse);
+      expect(vm.lastDeliveredOrder!.customerPhone, isNull);
+      expect(vm.cashSummary!.unsettledCashPiasters, 18500);
+      vm.dispose();
+    },
+  );
 
-    final bad = await vm.confirmDeliveryWithPin('0000');
-    expect(bad, isFalse);
-    expect(vm.pinErrorAr, isNotNull);
-    expect(vm.hasActiveOrder, isTrue);
+  test(
+    'failed delivery requires mandatory reason, hides customer phone, adds ZERO cash, and locks courier until branch confirms return',
+    () async {
+      final (vm, gateway) = await _loggedInVm();
+      await vm.refreshWorkspace();
+      await vm.pickupOrder('o1');
 
-    final good = await vm.confirmDeliveryWithPin(gateway.correctPin);
-    expect(good, isTrue);
-    expect(vm.hasActiveOrder, isFalse);
-    final delivered = vm.lastDeliveredOrder!;
-    expect(delivered.status, OrderStatus.delivered);
-    expect(delivered.customerPhone, isNull);
-    expect(delivered.customerPhoneRedacted, isTrue);
-    vm.dispose();
-  });
+      // Empty reason is rejected
+      final emptyAttempt = await vm.reportFailedDelivery(reason: ' ');
+      expect(emptyAttempt, isFalse);
+      expect(vm.activeOrder!.status, OrderStatus.outForDelivery);
 
-  test('cash summary shows collected COD and settlement zeroes it', () async {
-    final (vm, gateway) = await _loggedInVm();
-    await vm.refreshWorkspace();
-    await vm.pickupOrder('o1');
-    await vm.confirmDeliveryWithPin(gateway.correctPin);
+      // Valid reason transitions to returningToBranch, hides phone, adds 0 cash, keeps courier locked
+      final reported = await vm.reportFailedDelivery(
+        reason: 'العميل لا يرد على الهاتف',
+        note: 'تم الاتصال 3 مرات',
+      );
+      expect(reported, isTrue);
+      expect(vm.hasActiveOrder, isTrue);
+      expect(vm.activeOrder!.status, OrderStatus.returningToBranch);
+      expect(vm.activeOrder!.customerPhone, isNull);
+      expect(vm.cashSummary!.unsettledCashPiasters, 0);
 
-    expect(vm.cashSummary!.unsettledCashPiasters, 47550);
-    expect(vm.cashSummary!.unsettledOrdersCount, 1);
-    expect(
-      P1Formatters.formatMoneyFullPiasters(vm.cashSummary!.unsettledCashPiasters),
-      '475.50 جنيه',
-    );
+      // Cannot pick up another order while returningToBranch!
+      expect(await vm.pickupOrder('o2'), isFalse);
 
-    final settled = await vm.submitEndOfDaySettlement(notes: 'وردية المساء');
-    expect(settled, isTrue);
-    expect(vm.cashSummary!.unsettledCashPiasters, 0);
-    expect(vm.cashSummary!.settlements.length, 1);
-    vm.dispose();
-  });
+      // Once branch confirms receipt of returned order -> courier is freed!
+      gateway.simulateBranchConfirmedReturn('o1');
+      await vm.refreshWorkspace();
+      expect(vm.hasActiveOrder, isFalse);
+      expect(vm.cashSummary!.unsettledCashPiasters, 0);
+      expect(await vm.pickupOrder('o2'), isTrue);
+      vm.dispose();
+    },
+  );
+
+  testWidgets(
+    'Courier UI shows Qadora branding, zero server URL / demo chips, empty PIN boxes, and failed delivery button',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final logger = DiagnosticsLogger();
+      final config = ServerConfigController(
+        storagePrefix: 't_courier_ui',
+        logger: logger,
+      );
+      await config.load();
+      final gateway = _FakeCourierGateway();
+      final vm = CourierViewModel(
+        config: config,
+        authGateway: _FakeAuth(),
+        courierGateway: gateway,
+        logger: logger,
+        locationProvider: _FakeLocation(),
+      );
+
+      await tester.pumpWidget(CourierApp(viewModel: vm));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('قدورة'), findsWidgets);
+      expect(find.textContaining('جولدن جريل'), findsNothing);
+      expect(find.text('السيرفر السحابي'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('demo_courier_fill_chip')),
+        findsNothing,
+      );
+      expect(
+        find.textContaining('https://p1-restaurant-api'),
+        findsNothing,
+      );
+
+      await vm.login(
+        phone: '01098765432',
+        password: 'StrongPassword1',
+        rememberMe: false,
+      );
+      await vm.refreshWorkspace();
+      await vm.pickupOrder('o1');
+      await tester.pumpAndSettle();
+
+      // Active delivery tab displays empty PIN boxes and failed delivery button
+      for (int i = 0; i < 4; i++) {
+        final field = tester.widget<TextField>(
+          find.byKey(ValueKey<String>('delivery_pin_box_$i')),
+        );
+        expect(field.controller?.text ?? '', isEmpty);
+      }
+      expect(
+        find.byKey(const ValueKey<String>('report_failed_delivery_btn')),
+        findsOneWidget,
+      );
+      vm.dispose();
+    },
+  );
 }

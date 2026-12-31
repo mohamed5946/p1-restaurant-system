@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'qadora_brand.dart';
 
 /// iOS-style smooth animated toggle switch WITHOUT any ON/OFF or شغال/مقفول text beside it.
 class P1AnimatedToggle extends StatefulWidget {
@@ -13,8 +14,8 @@ class P1AnimatedToggle extends StatefulWidget {
     super.key,
     required this.value,
     required this.onChanged,
-    this.activeColor = const Color(0xFF7BC622),
-    this.inactiveColor = const Color(0xFFD5DBD2),
+    this.activeColor = QadoraPalette.royalPurple,
+    this.inactiveColor = const Color(0xFFD5CFE2),
     this.semanticLabel,
   });
 
@@ -71,7 +72,7 @@ class _P1AnimatedToggleState extends State<P1AnimatedToggle> {
                 width: _pressed ? 30 : 26,
                 height: 26,
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: widget.value ? QadoraPalette.gold : Colors.white,
                   borderRadius: BorderRadius.circular(999),
                   boxShadow: [
                     BoxShadow(

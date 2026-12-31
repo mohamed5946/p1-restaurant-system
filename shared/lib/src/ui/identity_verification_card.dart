@@ -4,12 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../contracts/gateways.dart';
 import '../formatting/p1_formatters.dart';
+import 'qadora_brand.dart';
 
-/// Mandatory Identity Verification Card per spec:
+/// Mandatory 6-Digit Identity Verification Card in Qadora Purple & Gold:
 /// - Centered card with Shield & Lock icon
 /// - 6 numeric digit boxes (Western digits 0-9)
 /// - Auto-advance on digit input, clipboard paste distributes across all 6 boxes
 /// - Verify button enabled ONLY when all 6 digits are complete
+/// - Never displays demo OTP hints in production UI
 /// - Correct = green state displaying "Identity verified"
 /// - Incorrect = red state, clears digits, horizontal shake, remaining attempts & lockout countdown
 class IdentityVerificationCard extends StatefulWidget {
@@ -18,7 +20,6 @@ class IdentityVerificationCard extends StatefulWidget {
   final Future<OtpVerifyResult> Function(String code) onVerifyCode;
   final VoidCallback? onRequestNewCode;
   final VoidCallback? onVerifiedSuccess;
-  final String? demoCodeHint;
 
   const IdentityVerificationCard({
     super.key,
@@ -27,7 +28,6 @@ class IdentityVerificationCard extends StatefulWidget {
     required this.onVerifyCode,
     this.onRequestNewCode,
     this.onVerifiedSuccess,
-    this.demoCodeHint,
   });
 
   @override
@@ -204,10 +204,10 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
   @override
   Widget build(BuildContext context) {
     final borderColor = _verified
-        ? const Color(0xFF16A34A)
+        ? QadoraPalette.emerald
         : _hasError || _locked
-            ? const Color(0xFFE5484D)
-            : const Color(0xFFE3E7DF);
+            ? QadoraPalette.crimson
+            : QadoraPalette.cardBorder;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -229,7 +229,7 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
               border: Border.all(color: borderColor, width: 1.8),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.09),
+                  color: QadoraPalette.plumDark.withValues(alpha: 0.10),
                   blurRadius: 28,
                   offset: const Offset(0, 12),
                 ),
@@ -238,16 +238,15 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Shield + Lock Icon Header
                 Container(
                   width: 64,
                   height: 64,
                   decoration: BoxDecoration(
                     color: _verified
-                        ? const Color(0xFFDCFCE7)
+                        ? QadoraPalette.emeraldWash
                         : (_hasError || _locked)
-                            ? const Color(0xFFFFE4E6)
-                            : const Color(0xFFEEFAD8),
+                            ? QadoraPalette.crimsonWash
+                            : QadoraPalette.purpleWash,
                     shape: BoxShape.circle,
                   ),
                   child: Stack(
@@ -257,10 +256,10 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                         Icons.shield_rounded,
                         size: 36,
                         color: _verified
-                            ? const Color(0xFF15803D)
+                            ? QadoraPalette.emerald
                             : (_hasError || _locked)
-                                ? const Color(0xFFE5484D)
-                                : const Color(0xFF4C6224),
+                                ? QadoraPalette.crimson
+                                : QadoraPalette.royalPurple,
                       ),
                       Icon(
                         _verified ? Icons.check_rounded : Icons.lock_rounded,
@@ -277,7 +276,7 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                   style: const TextStyle(
                     fontSize: 18.5,
                     fontWeight: FontWeight.w800,
-                    color: Color(0xFF151912),
+                    color: QadoraPalette.titleInk,
                   ),
                 ),
                 const SizedBox(height: 5),
@@ -286,32 +285,10 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 12.5,
-                    color: Color(0xFF687066),
+                    color: QadoraPalette.mutedInk,
                     height: 1.4,
                   ),
                 ),
-                if (widget.demoCodeHint != null &&
-                    widget.demoCodeHint!.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF3F6EE),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      'كود التجربة الحالي: ${P1Formatters.toWesternDigits(widget.demoCodeHint!)}',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF384A18),
-                      ),
-                    ),
-                  ),
-                ],
                 const SizedBox(height: 18),
 
                 // 6 Western-digit boxes (LTR order left-to-right for digits!)
@@ -330,37 +307,40 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                           enabled: !_locked && !_verified && !_submitting,
                           keyboardType: TextInputType.number,
                           textAlign: TextAlign.center,
+                          inputFormatters: const <TextInputFormatter>[
+                            WesternDigitsTextInputFormatter(),
+                          ],
                           style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.w800,
                             color: _verified
-                                ? const Color(0xFF15803D)
+                                ? QadoraPalette.emerald
                                 : _hasError
-                                    ? const Color(0xFFE5484D)
-                                    : const Color(0xFF151912),
+                                    ? QadoraPalette.crimson
+                                    : QadoraPalette.titleInk,
                           ),
                           decoration: InputDecoration(
                             counterText: '',
                             contentPadding: EdgeInsets.zero,
                             filled: true,
                             fillColor: _verified
-                                ? const Color(0xFFF0FDF4)
+                                ? QadoraPalette.emeraldWash
                                 : _hasError
-                                    ? const Color(0xFFFFF1F2)
-                                    : const Color(0xFFF6F7F9),
+                                    ? QadoraPalette.crimsonWash
+                                    : QadoraPalette.fieldBg,
                             enabledBorder: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(13),
                               borderSide: BorderSide(
                                 color: _hasError
-                                    ? const Color(0xFFE5484D)
-                                    : const Color(0xFFDCE1D8),
+                                    ? QadoraPalette.crimson
+                                    : QadoraPalette.cardBorder,
                                 width: 1.5,
                               ),
                             ),
                             focusedBorder: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(13),
                               borderSide: const BorderSide(
-                                color: Color(0xFF7BC622),
+                                color: QadoraPalette.royalPurple,
                                 width: 2,
                               ),
                             ),
@@ -368,8 +348,8 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                               borderRadius: BorderRadius.circular(13),
                               borderSide: BorderSide(
                                 color: _verified
-                                    ? const Color(0xFF16A34A)
-                                    : const Color(0xFFE5E7EB),
+                                    ? QadoraPalette.emerald
+                                    : QadoraPalette.cardBorder,
                                 width: 1.5,
                               ),
                             ),
@@ -402,23 +382,23 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                       vertical: 11,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFDCFCE7),
+                      color: QadoraPalette.emeraldWash,
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0xFF16A34A)),
+                      border: Border.all(color: QadoraPalette.emerald),
                     ),
                     child: const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(
                           Icons.verified_rounded,
-                          color: Color(0xFF15803D),
+                          color: QadoraPalette.emerald,
                           size: 20,
                         ),
                         SizedBox(width: 8),
                         Text(
                           'Identity verified',
                           style: TextStyle(
-                            color: Color(0xFF15803D),
+                            color: QadoraPalette.emerald,
                             fontWeight: FontWeight.w800,
                             fontSize: 14.5,
                           ),
@@ -431,15 +411,15 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                     width: double.infinity,
                     padding: const EdgeInsets.all(11),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFFFF1F2),
+                      color: QadoraPalette.crimsonWash,
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0xFFE5484D)),
+                      border: Border.all(color: QadoraPalette.crimson),
                     ),
                     child: Text(
                       'تم قفل المحاولات مؤقتًا — حاول بعد ${P1Formatters.toWesternDigits('$_lockedSecondsRemaining')} ثانية',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                        color: Color(0xFFBE123C),
+                        color: QadoraPalette.crimson,
                         fontSize: 12.5,
                         fontWeight: FontWeight.w800,
                       ),
@@ -450,15 +430,17 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                     width: double.infinity,
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFFFF1F2),
+                      color: QadoraPalette.crimsonWash,
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Text(
-                      _statusMessage ??
-                          'كود غير صحيح — المحاولات المتبقية: $_attemptsLeft',
+                      P1Formatters.toWesternDigits(
+                        _statusMessage ??
+                            'كود غير صحيح — المحاولات المتبقية: $_attemptsLeft',
+                      ),
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                        color: Color(0xFFE5484D),
+                        color: QadoraPalette.crimson,
                         fontSize: 12.5,
                         fontWeight: FontWeight.w800,
                       ),
@@ -474,10 +456,10 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                     key: const ValueKey<String>('otp_verify_btn'),
                     onPressed: (_isComplete && !_submitting) ? _submitVerify : null,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF9BE03F),
-                      foregroundColor: const Color(0xFF172706),
-                      disabledBackgroundColor: const Color(0xFFE5E9E2),
-                      disabledForegroundColor: const Color(0xFF98A096),
+                      backgroundColor: QadoraPalette.gold,
+                      foregroundColor: QadoraPalette.goldInk,
+                      disabledBackgroundColor: const Color(0xFFE5E1EE),
+                      disabledForegroundColor: QadoraPalette.mutedInk,
                       elevation: 0,
                       shape: const StadiumBorder(),
                     ),
@@ -491,7 +473,7 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                             'تحقق الآن',
                             style: TextStyle(
                               fontSize: 15,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w900,
                             ),
                           ),
                   ),
@@ -504,8 +486,8 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                       'إرسال كود تحقق جديد',
                       style: TextStyle(
                         fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF4F8C12),
+                        fontWeight: FontWeight.w800,
+                        color: QadoraPalette.royalPurple,
                       ),
                     ),
                   ),

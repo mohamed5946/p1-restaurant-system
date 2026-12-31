@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import '../contracts/gateways.dart';
 import '../diagnostics/diagnostics_logger.dart';
 import '../models/domain_models.dart';
@@ -21,7 +22,7 @@ class RemoteAuthGateway implements AuthGateway {
       sw.stop();
       return ServerHealthStatus(
         ok: res['ok'] == true,
-        service: (res['service'] ?? 'p1-restaurant-api').toString(),
+        service: (res['service'] ?? 'qadora-restaurant-api').toString(),
         branchesCount: ((res['branchesCount'] ?? 0) as num).toInt(),
         latencyMs: sw.elapsedMilliseconds,
       );
@@ -81,6 +82,28 @@ class RemoteAuthGateway implements AuthGateway {
   }
 
   @override
+  Future<AuthSession> bootstrapFirstOwner({
+    required String name,
+    required String phone,
+    required String password,
+    required String bootstrapSecret,
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/auth/bootstrap-owner',
+      authenticated: false,
+      category: DiagCategory.security,
+      body: <String, dynamic>{
+        'name': name.trim(),
+        'phone': phone.trim(),
+        'password': password,
+        'bootstrapSecret': bootstrapSecret.trim(),
+      },
+    );
+    return AuthSession.fromJson(res);
+  }
+
+  @override
   Future<UserModel> fetchMe() async {
     final res = await client.requestJson(
       method: 'GET',
@@ -134,6 +157,7 @@ class RemoteAuthGateway implements AuthGateway {
         message: (res['message'] ?? 'Identity verified').toString(),
         attemptsLeft: ((res['attemptsLeft'] ?? 4) as num).toInt(),
         lockedUntil: ((res['lockedUntil'] ?? 0) as num).toInt(),
+        verifiedUntil: ((res['verifiedUntil'] ?? 0) as num).toInt(),
       );
     } on ApiException catch (e) {
       final locked = e.statusCode == 423
@@ -153,6 +177,37 @@ class RemoteAuthGateway implements AuthGateway {
   }
 }
 
+class RemoteRealtimeEventsGateway implements RealtimeEventsGateway {
+  final P1HttpClient client;
+
+  const RemoteRealtimeEventsGateway(this.client);
+
+  @override
+  Future<RealtimeFeedModel> fetchEventsFeed({required int sinceSeq}) async {
+    final res = await client.requestJson(
+      method: 'GET',
+      path: '/api/v1/events/feed?since=$sinceSeq',
+      category: DiagCategory.network,
+    );
+    return RealtimeFeedModel.fromJson(res);
+  }
+
+  @override
+  Future<void> registerPushDeviceToken({
+    required String token,
+    String platform = 'android',
+  }) async {
+    await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/push/register-token',
+      body: <String, dynamic>{
+        'token': token.trim(),
+        'platform': platform,
+      },
+    );
+  }
+}
+
 class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
   final P1HttpClient client;
 
@@ -164,6 +219,7 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
       method: 'GET',
       path: '/api/v1/branches',
       authenticated: false,
+      useEtagCache: true,
       category: DiagCategory.routing,
     );
     await client.config.writeJsonCache('branches', res);
@@ -171,6 +227,20 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
     if (raw is! List) return const <BranchModel>[];
     return raw
         .map((e) => BranchModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  @override
+  Future<List<CategoryModel>> listCategories() async {
+    final res = await client.requestJson(
+      method: 'GET',
+      path: '/api/v1/categories',
+      authenticated: false,
+    );
+    final raw = res['categories'];
+    if (raw is! List) return const <CategoryModel>[];
+    return raw
+        .map((e) => CategoryModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
   }
 
@@ -214,6 +284,7 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
       method: 'GET',
       path: '/api/v1/menu?branchId=${Uri.encodeQueryComponent(branchId)}',
       authenticated: false,
+      useEtagCache: true,
     );
     final branch = BranchModel.fromJson(
       Map<String, dynamic>.from((res['branch'] as Map?) ?? const {}),
@@ -243,6 +314,7 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
     required String label,
     required String area,
     required String street,
+    String landmark = '',
     String? manualBranchId,
     String? voucherCode,
     String customerNote = '',
@@ -260,12 +332,31 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
         'label': label,
         'area': area,
         'street': street,
+        if (landmark.trim().isNotEmpty) 'landmark': landmark.trim(),
         if (manualBranchId != null && manualBranchId.isNotEmpty)
           'manualBranchId': manualBranchId,
         if (voucherCode != null && voucherCode.isNotEmpty)
           'voucherCode': voucherCode,
         'customerNote': customerNote,
         'items': items.map((e) => e.toJson()).toList(),
+      },
+    );
+    return OrderModel.fromJson(
+      Map<String, dynamic>.from((res['order'] as Map?) ?? const {}),
+    );
+  }
+
+  @override
+  Future<OrderModel> cancelOrder({
+    required String orderId,
+    String? reason,
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/orders/$orderId/cancel',
+      category: DiagCategory.order,
+      body: <String, dynamic>{
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
       },
     );
     return OrderModel.fromJson(
@@ -335,6 +426,7 @@ class RemoteBranchGateway implements BranchOperationsGateway {
       method: 'GET',
       path: '/api/v1/branches',
       authenticated: false,
+      useEtagCache: true,
     );
     final raw = res['branches'];
     if (raw is! List) return const <BranchModel>[];
@@ -409,6 +501,18 @@ class RemoteBranchGateway implements BranchOperationsGateway {
   }
 
   @override
+  Future<OrderModel> confirmReturnedOrder(String orderId) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/orders/$orderId/confirm-return',
+      category: DiagCategory.order,
+    );
+    return OrderModel.fromJson(
+      Map<String, dynamic>.from((res['order'] as Map?) ?? const {}),
+    );
+  }
+
+  @override
   Future<OrderModel> transferOrder({
     required String orderId,
     required String targetBranchId,
@@ -431,6 +535,12 @@ class RemoteBranchGateway implements BranchOperationsGateway {
   @override
   Future<BranchModel> updateBranchStatus({
     required String branchId,
+    String? nameAr,
+    String? addressAr,
+    double? lat,
+    double? lng,
+    List<String>? zones,
+    int? deliveryFeePiasters,
     bool? isOpen,
     int? maxActiveOrders,
     String? printerIp,
@@ -440,6 +550,12 @@ class RemoteBranchGateway implements BranchOperationsGateway {
       method: 'PATCH',
       path: '/api/v1/branches/$branchId/status',
       body: <String, dynamic>{
+        if (nameAr != null) 'nameAr': nameAr,
+        if (addressAr != null) 'addressAr': addressAr,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+        if (zones != null) 'zones': zones,
+        if (deliveryFeePiasters != null) 'deliveryFeePiasters': deliveryFeePiasters,
         if (isOpen != null) 'isOpen': isOpen,
         if (maxActiveOrders != null) 'maxActiveOrders': maxActiveOrders,
         if (printerIp != null) 'printerIp': printerIp,
@@ -457,6 +573,7 @@ class RemoteBranchGateway implements BranchOperationsGateway {
       method: 'GET',
       path: '/api/v1/menu?branchId=${Uri.encodeQueryComponent(branchId)}&includeUnavailable=1',
       authenticated: false,
+      useEtagCache: true,
     );
     final branch = BranchModel.fromJson(
       Map<String, dynamic>.from((res['branch'] as Map?) ?? const {}),
@@ -502,6 +619,23 @@ class RemoteBranchGateway implements BranchOperationsGateway {
       Map<String, dynamic>.from((res['item'] as Map?) ?? const {}),
     );
   }
+
+  @override
+  Future<MenuItemModel> updateChoiceAvailability({
+    required String branchId,
+    required String itemId,
+    required String choiceId,
+    required bool isAvailable,
+  }) async {
+    final res = await client.requestJson(
+      method: 'PATCH',
+      path: '/api/v1/branches/$branchId/items/$itemId/choices/$choiceId',
+      body: <String, dynamic>{'isAvailable': isAvailable},
+    );
+    return MenuItemModel.fromJson(
+      Map<String, dynamic>.from((res['item'] as Map?) ?? const {}),
+    );
+  }
 }
 
 class RemoteOwnerAdminGateway implements OwnerAdminGateway {
@@ -527,6 +661,8 @@ class RemoteOwnerAdminGateway implements OwnerAdminGateway {
     required List<String> zones,
     required int deliveryFeePiasters,
     int maxActiveOrders = 25,
+    String printerIp = '',
+    int printerPort = 9100,
   }) async {
     final res = await client.requestJson(
       method: 'POST',
@@ -539,6 +675,8 @@ class RemoteOwnerAdminGateway implements OwnerAdminGateway {
         'zones': zones,
         'deliveryFeePiasters': deliveryFeePiasters,
         'maxActiveOrders': maxActiveOrders,
+        'printerIp': printerIp,
+        'printerPort': printerPort,
       },
     );
     return BranchModel.fromJson(
@@ -547,13 +685,102 @@ class RemoteOwnerAdminGateway implements OwnerAdminGateway {
   }
 
   @override
-  Future<String> createMenuItem({
+  Future<List<UserModel>> listStaffAccounts() async {
+    final res = await client.requestJson(
+      method: 'GET',
+      path: '/api/v1/admin/staff',
+    );
+    final raw = res['staff'];
+    if (raw is! List) return const <UserModel>[];
+    return raw
+        .map((e) => UserModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  @override
+  Future<UserModel> createStaffAccount({
+    required String name,
+    required String phone,
+    required String password,
+    required UserRole role,
+    String? branchId,
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/admin/staff',
+      body: <String, dynamic>{
+        'name': name,
+        'phone': phone,
+        'password': password,
+        'role': role.wireValue,
+        if (branchId != null && branchId.isNotEmpty) 'branchId': branchId,
+      },
+    );
+    return UserModel.fromJson(
+      Map<String, dynamic>.from((res['user'] as Map?) ?? const {}),
+    );
+  }
+
+  @override
+  Future<CategoryModel> createCategory({
+    required String nameAr,
+    String? nameEn,
+    String iconKey = 'tagine',
+    String tintHex = '#5E2299',
+    int? sortOrder,
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/admin/categories',
+      body: <String, dynamic>{
+        'nameAr': nameAr,
+        if (nameEn != null && nameEn.trim().isNotEmpty) 'nameEn': nameEn.trim(),
+        'iconKey': iconKey,
+        'tintHex': tintHex,
+        if (sortOrder != null) 'sortOrder': sortOrder,
+      },
+    );
+    return CategoryModel.fromJson(
+      Map<String, dynamic>.from((res['category'] as Map?) ?? const {}),
+    );
+  }
+
+  @override
+  Future<AdminCatalogBundle> listAdminMenuItems({String? branchId}) async {
+    final qs = (branchId != null && branchId.isNotEmpty)
+        ? '?branchId=${Uri.encodeQueryComponent(branchId)}'
+        : '';
+    final res = await client.requestJson(
+      method: 'GET',
+      path: '/api/v1/admin/menu-items$qs',
+    );
+    final cats = (res['categories'] as List? ?? const [])
+        .map((c) => CategoryModel.fromJson(Map<String, dynamic>.from(c as Map)))
+        .toList();
+    final items = (res['items'] as List? ?? const [])
+        .map((i) => MenuItemModel.fromJson(Map<String, dynamic>.from(i as Map)))
+        .toList();
+    return AdminCatalogBundle(categories: cats, items: items);
+  }
+
+  @override
+  Future<MenuItemModel> createFullMenuItem({
     required String categoryId,
     required String nameAr,
+    String nameEn = '',
     required String descriptionAr,
+    String descriptionEn = '',
+    String ingredientsAr = '',
     required int basePricePiasters,
+    int calories = 0,
+    int prepMinutes = 12,
+    double rating = 4.8,
+    String imageUrl = '',
+    bool forYou = true,
     String? branchOnlyId,
-    String? imageUrl,
+    int sortOrder = 0,
+    bool isActive = true,
+    List<MenuOptionGroupModel> options = const <MenuOptionGroupModel>[],
   }) async {
     final res = await client.requestJson(
       method: 'POST',
@@ -561,14 +788,92 @@ class RemoteOwnerAdminGateway implements OwnerAdminGateway {
       body: <String, dynamic>{
         'categoryId': categoryId,
         'nameAr': nameAr,
+        if (nameEn.trim().isNotEmpty) 'nameEn': nameEn.trim(),
         'descriptionAr': descriptionAr,
+        if (descriptionEn.trim().isNotEmpty) 'descriptionEn': descriptionEn.trim(),
+        'ingredientsAr': ingredientsAr,
         'basePricePiasters': basePricePiasters,
-        if (branchOnlyId != null && branchOnlyId.isNotEmpty)
-          'branchOnlyId': branchOnlyId,
-        if (imageUrl != null && imageUrl.isNotEmpty) 'imageUrl': imageUrl,
+        'calories': calories,
+        'prepMinutes': prepMinutes,
+        'rating': rating,
+        'imageUrl': imageUrl,
+        'forYou': forYou,
+        'branchOnlyId':
+            (branchOnlyId != null && branchOnlyId.isNotEmpty) ? branchOnlyId : null,
+        'sortOrder': sortOrder,
+        'isActive': isActive,
+        'options': options.map((g) => g.toJson()).toList(),
       },
     );
-    return (res['itemId'] ?? '').toString();
+    return MenuItemModel.fromJson(
+      Map<String, dynamic>.from((res['item'] as Map?) ?? const {}),
+    );
+  }
+
+  @override
+  Future<MenuItemModel> updateFullMenuItem({
+    required String itemId,
+    String? categoryId,
+    String? nameAr,
+    String? nameEn,
+    String? descriptionAr,
+    String? descriptionEn,
+    String? ingredientsAr,
+    int? basePricePiasters,
+    int? calories,
+    int? prepMinutes,
+    double? rating,
+    String? imageUrl,
+    bool? forYou,
+    String? branchOnlyId,
+    bool clearBranchOnly = false,
+    int? sortOrder,
+    bool? isActive,
+    List<MenuOptionGroupModel>? options,
+  }) async {
+    final res = await client.requestJson(
+      method: 'PATCH',
+      path: '/api/v1/admin/menu-items/$itemId',
+      body: <String, dynamic>{
+        if (categoryId != null) 'categoryId': categoryId,
+        if (nameAr != null) 'nameAr': nameAr,
+        if (nameEn != null) 'nameEn': nameEn,
+        if (descriptionAr != null) 'descriptionAr': descriptionAr,
+        if (descriptionEn != null) 'descriptionEn': descriptionEn,
+        if (ingredientsAr != null) 'ingredientsAr': ingredientsAr,
+        if (basePricePiasters != null) 'basePricePiasters': basePricePiasters,
+        if (calories != null) 'calories': calories,
+        if (prepMinutes != null) 'prepMinutes': prepMinutes,
+        if (rating != null) 'rating': rating,
+        if (imageUrl != null) 'imageUrl': imageUrl,
+        if (forYou != null) 'forYou': forYou,
+        if (clearBranchOnly)
+          'branchOnlyId': null
+        else if (branchOnlyId != null)
+          'branchOnlyId': branchOnlyId,
+        if (sortOrder != null) 'sortOrder': sortOrder,
+        if (isActive != null) 'isActive': isActive,
+        if (options != null) 'options': options.map((g) => g.toJson()).toList(),
+      },
+    );
+    return MenuItemModel.fromJson(
+      Map<String, dynamic>.from((res['item'] as Map?) ?? const {}),
+    );
+  }
+
+  @override
+  Future<UploadedMediaModel> uploadProductImage({
+    required Uint8List bytes,
+    String mimeType = 'image/webp',
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/media/upload',
+      rawBytes: bytes,
+      contentTypeOverride: mimeType,
+      timeout: const Duration(seconds: 20),
+    );
+    return UploadedMediaModel.fromJson(res);
   }
 
   @override
@@ -664,6 +969,26 @@ class RemoteCourierGateway implements CourierOperationsGateway {
       path: '/api/v1/courier/orders/$orderId/deliver',
       category: DiagCategory.security,
       body: <String, dynamic>{'pin': pin.trim()},
+    );
+    return OrderModel.fromJson(
+      Map<String, dynamic>.from((res['order'] as Map?) ?? const {}),
+    );
+  }
+
+  @override
+  Future<OrderModel> reportDeliveryFailed({
+    required String orderId,
+    required String reason,
+    String note = '',
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/courier/orders/$orderId/fail-delivery',
+      category: DiagCategory.order,
+      body: <String, dynamic>{
+        'reason': reason.trim(),
+        'note': note.trim(),
+      },
     );
     return OrderModel.fromJson(
       Map<String, dynamic>.from((res['order'] as Map?) ?? const {}),

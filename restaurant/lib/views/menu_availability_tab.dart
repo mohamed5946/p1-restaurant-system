@@ -3,6 +3,8 @@ import 'package:p1_shared/p1_shared.dart';
 import '../theme/restaurant_theme.dart';
 import '../view_models/restaurant_view_model.dart';
 
+/// Per-branch item & add-on availability control + branch price override proposals.
+/// Uses `P1AnimatedToggle` exclusively (zero Checkboxes!).
 class MenuAvailabilityTab extends StatefulWidget {
   final RestaurantViewModel viewModel;
 
@@ -25,10 +27,13 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
     super.dispose();
   }
 
-  Future<void> _showPriceOverrideSheet(BuildContext context, MenuItemModel item) async {
+  Future<void> _showPriceOverrideSheet(
+    BuildContext context,
+    MenuItemModel item,
+  ) async {
     final vm = widget.viewModel;
-    final currentEgp = (item.effectivePricePiasters / 100).toStringAsFixed(
-      item.effectivePricePiasters % 100 == 0 ? 0 : 2,
+    final currentEgp = RestaurantBrand.formatPiastersInputEgp(
+      item.effectivePricePiasters,
     );
     final priceCtrl = TextEditingController(text: currentEgp);
     String? errorAr;
@@ -57,30 +62,39 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
                 Text(
                   vm.isOwner
                       ? 'تعديل سعر الصنف في هذا الفرع (اعتماد فوري للمالك)'
-                      : 'طلب استثناء سعر للصنف (يتطلب موافقة المالك)',
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                      : 'اقتراح سعر فرع للصنف (يتطلب اعتماد المالك)',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '${item.nameAr} · السعر الأساسي الموحد: ${P1Formatters.formatMoneyFullPiasters(item.basePricePiasters)}',
+                  '${item.nameAr} · السعر الأساسي: ${P1Formatters.formatMoneyFullPiasters(item.basePricePiasters)}',
                   softWrap: true,
-                  style: const TextStyle(fontSize: 12.5, color: RestaurantBrand.mutedInk),
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: RestaurantBrand.mutedInk,
+                  ),
                 ),
                 const SizedBox(height: 14),
                 TextField(
                   controller: priceCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   inputFormatters: const [WesternDigitsTextInputFormatter()],
                   decoration: InputDecoration(
                     labelText: 'السعر المقترح بالجنيه المصري',
-                    hintText: '185',
+                    hintText: '75',
                     errorText: errorAr,
                   ),
                 ),
                 const SizedBox(height: 14),
                 Row(
                   children: [
-                    if (item.priceStatus == 'approved' || item.priceStatus == 'pending')
+                    if (item.priceStatus == 'approved' ||
+                        item.priceStatus == 'pending')
                       Padding(
                         padding: const EdgeInsetsDirectional.only(end: 8),
                         child: OutlinedButton(
@@ -94,10 +108,13 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
                     Expanded(
                       child: ElevatedButton(
                         onPressed: () async {
-                          final piasters = RestaurantBrand.parseEgpToPiasters(priceCtrl.text);
+                          final piasters = RestaurantBrand.parseEgpToPiasters(
+                            priceCtrl.text,
+                          );
                           if (piasters == null) {
                             setSheetState(() {
-                              errorAr = 'أدخل مبلغًا صحيحًا بالجنيه (مثل 175 أو 175.50)';
+                              errorAr =
+                                  'أدخل مبلغًا صحيحًا بالجنيه (مثل 65 أو 65.50)';
                             });
                             return;
                           }
@@ -108,15 +125,17 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
                           );
                         },
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: RestaurantBrand.lime,
-                          foregroundColor: RestaurantBrand.deepOlive,
+                          backgroundColor: RestaurantBrand.gold,
+                          foregroundColor: RestaurantBrand.goldInk,
                           elevation: 0,
                           padding: const EdgeInsets.symmetric(vertical: 13),
                           shape: const StadiumBorder(),
                         ),
                         child: Text(
-                          vm.isOwner ? 'حفظ واعتماد السعر فورًا' : 'إرسال للمالك للموافقة',
-                          style: const TextStyle(fontWeight: FontWeight.w800),
+                          vm.isOwner
+                              ? 'حفظ واعتماد السعر فورًا'
+                              : 'إرسال للمالك للاعتماد',
+                          style: const TextStyle(fontWeight: FontWeight.w900),
                         ),
                       ),
                     ),
@@ -131,141 +150,6 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
     priceCtrl.dispose();
   }
 
-  Future<void> _showAddMenuItemSheet(BuildContext context) async {
-    final vm = widget.viewModel;
-    final cats = vm.menuBundle?.categories ?? const <CategoryModel>[];
-    String chosenCatId = cats.isNotEmpty ? cats.first.id : 'burger';
-    bool branchExclusive = false;
-    final nameCtrl = TextEditingController();
-    final descCtrl = TextEditingController();
-    final priceCtrl = TextEditingController();
-    String? err;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-      ),
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: StatefulBuilder(
-          builder: (ctx, setSheetState) => Padding(
-            padding: EdgeInsets.fromLTRB(
-              20,
-              16,
-              20,
-              MediaQuery.of(ctx).viewInsets.bottom + 24,
-            ),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'إضافة صنف جديد للمنيو',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: chosenCatId,
-                    decoration: const InputDecoration(labelText: 'التصنيف'),
-                    items: cats
-                        .map(
-                          (c) => DropdownMenuItem<String>(
-                            value: c.id,
-                            child: Text(c.nameAr),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setSheetState(() => chosenCatId = v);
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(labelText: 'اسم الصنف بالعربية'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: descCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(labelText: 'وصف الصنف ومكوناته'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: priceCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    inputFormatters: const [WesternDigitsTextInputFormatter()],
-                    decoration: const InputDecoration(labelText: 'السعر الأساسي بالجنيه'),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'صنف حصري لـ «${vm.activeManageBranch?.nameAr ?? "الفرع الحالي"}» فقط',
-                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                      P1AnimatedToggle(
-                        value: branchExclusive,
-                        onChanged: (val) => setSheetState(() => branchExclusive = val),
-                      ),
-                    ],
-                  ),
-                  if (err != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      err!,
-                      style: const TextStyle(color: RestaurantBrand.crimson, fontSize: 12.5),
-                    ),
-                  ],
-                  const SizedBox(height: 14),
-                  ElevatedButton(
-                    onPressed: () async {
-                      final piasters = RestaurantBrand.parseEgpToPiasters(priceCtrl.text);
-                      if (nameCtrl.text.trim().length < 3 || piasters == null) {
-                        setSheetState(() => err = 'أدخل اسم الصنف وسعرًا صحيحًا بالجنيه');
-                        return;
-                      }
-                      Navigator.pop(ctx);
-                      await vm.createNewMenuItem(
-                        categoryId: chosenCatId,
-                        nameAr: nameCtrl.text,
-                        descriptionAr: descCtrl.text.trim().isEmpty
-                            ? 'محضر طازجًا في مطبخ جولدن جريل'
-                            : descCtrl.text,
-                        basePricePiasters: piasters,
-                        branchOnlyId: branchExclusive ? vm.effectiveManageBranchId : null,
-                      );
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: RestaurantBrand.lime,
-                      foregroundColor: RestaurantBrand.deepOlive,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                      shape: const StadiumBorder(),
-                    ),
-                    child: const Text(
-                      'إضافة الصنف للمنيو',
-                      style: TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    nameCtrl.dispose();
-    descCtrl.dispose();
-    priceCtrl.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final vm = widget.viewModel;
@@ -274,9 +158,8 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
     final activeBranch = vm.activeManageBranch;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 110),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 115),
       children: [
-        // Branch context card + Owner Add Item button
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -289,28 +172,37 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.restaurant_menu_rounded, color: RestaurantBrand.olive),
+                  const Icon(
+                    Icons.tune_rounded,
+                    color: RestaurantBrand.royalPurple,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       activeBranch != null
-                          ? 'إدارة إتاحة منيو: ${activeBranch.nameAr}'
-                          : 'إدارة إتاحة المنيو',
+                          ? 'إتاحة الأصناف والإضافات في: ${activeBranch.nameAr}'
+                          : 'إتاحة الأصناف والإضافات في الفرع',
                       softWrap: true,
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                   if (vm.isOwner)
                     FilledButton.icon(
-                      onPressed: () => _showAddMenuItemSheet(context),
+                      onPressed: () => vm.setTabIndex(2),
                       style: FilledButton.styleFrom(
-                        backgroundColor: RestaurantBrand.lime,
-                        foregroundColor: RestaurantBrand.deepOlive,
+                        backgroundColor: RestaurantBrand.gold,
+                        foregroundColor: RestaurantBrand.goldInk,
                       ),
-                      icon: const Icon(Icons.add_rounded, size: 18),
+                      icon: const Icon(Icons.edit_note_rounded, size: 18),
                       label: const Text(
-                        'صنف جديد',
-                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                        'إدارة المنتجات',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12,
+                        ),
                       ),
                     ),
                 ],
@@ -339,7 +231,7 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
                 controller: _searchCtrl,
                 onChanged: vm.setMenuSearchQuery,
                 decoration: const InputDecoration(
-                  hintText: 'ابحث باسم الصنف...',
+                  hintText: 'ابحث باسم الصنف في منيو الفرع...',
                   prefixIcon: Icon(Icons.search_rounded),
                 ),
               ),
@@ -384,14 +276,18 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
           )
         else if (items.isEmpty)
           GuidedEmptyState(
-            icon: Icons.fastfood_outlined,
-            titleAr: 'لا توجد أصناف مطابقة للبحث',
-            subtitleAr: 'يمكنك مسح البحث أو تحديث المنيو من السيرفر السحابي.',
-            actionLabelAr: 'إظهار كل الأصناف',
+            icon: Icons.restaurant_menu_rounded,
+            titleAr: 'لا توجد منتجات مضافة لهذا الفرع بعد',
+            subtitleAr: vm.isOwner
+                ? 'افتح صفحة «إدارة المنتجات» لإضافة أصناف الكشري والطواجن والكريبات والبيتزا والإضافات.'
+                : 'يضيف مدير المطعم المنتجات والأسعار من صفحة إدارة المنتجات فتظهر هنا للتحكم في إتاحتها بالفرع.',
+            actionLabelAr: vm.isOwner ? 'فتح إدارة المنتجات' : 'تحديث المنيو',
             onAction: () {
-              _searchCtrl.clear();
-              vm.setMenuSearchQuery('');
-              vm.setSelectedCategoryId(null);
+              if (vm.isOwner) {
+                vm.setTabIndex(2);
+              } else {
+                vm.refreshAll(silent: false);
+              }
             },
           )
         else
@@ -424,7 +320,6 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              // Full dish name NEVER truncated!
                               Text(
                                 item.nameAr,
                                 softWrap: true,
@@ -445,13 +340,13 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
                                     style: const TextStyle(
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.w900,
-                                      color: RestaurantBrand.olive,
+                                      color: RestaurantBrand.royalPurple,
                                     ),
                                   ),
                                   if (item.branchOnlyId != null)
                                     _statusBadge(
                                       'خاص بالفرع',
-                                      RestaurantBrand.forest,
+                                      RestaurantBrand.royalPurple,
                                     ),
                                   if (item.priceStatus == 'pending' &&
                                       item.pendingPricePiasters != null)
@@ -470,7 +365,6 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
                           ),
                         ),
                         const SizedBox(width: 10),
-                        // iOS-style animated toggle WITHOUT ON/OFF text beside it!
                         P1AnimatedToggle(
                           key: ValueKey<String>('avail_toggle_${item.id}'),
                           value: item.isAvailable,
@@ -484,13 +378,86 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
+
+                    // Per-branch individual add-on/choice availability toggles!
+                    if (item.options.isNotEmpty) ...[
+                      const Divider(height: 18),
+                      ...item.options.map((grp) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${grp.titleAr} (${grp.badgeAr})',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: RestaurantBrand.mutedInk,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: grp.choices.map((ch) {
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: ch.isAvailable
+                                          ? RestaurantBrand.surfaceBg
+                                          : RestaurantBrand.softCrimsonBg,
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          ch.deltaPiasters > 0
+                                              ? '${ch.nameAr} (+${P1Formatters.formatMoneyCompactPiasters(ch.deltaPiasters)})'
+                                              : ch.nameAr,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: ch.isAvailable
+                                                ? RestaurantBrand.ink
+                                                : RestaurantBrand.crimson,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        P1AnimatedToggle(
+                                          value: ch.isAvailable,
+                                          semanticLabel: 'إتاحة ${ch.nameAr}',
+                                          onChanged: busy
+                                              ? null
+                                              : (next) =>
+                                                    vm.toggleChoiceAvailability(
+                                                      itemId: item.id,
+                                                      choiceId: ch.id,
+                                                      isAvailable: next,
+                                                    ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+
+                    const SizedBox(height: 6),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
                           P1Formatters.toWesternDigits(
-                            'تحضير ${item.prepMinutes} دقيقة · ${item.calories} سعرة',
+                            'تحضير ${item.prepMinutes} دقيقة${item.calories > 0 ? " · ${item.calories} سعرة" : ""}',
                           ),
                           style: const TextStyle(
                             fontSize: 11.5,
@@ -498,13 +465,18 @@ class _MenuAvailabilityTabState extends State<MenuAvailabilityTab> {
                           ),
                         ),
                         TextButton.icon(
-                          key: ValueKey<String>('override_price_btn_${item.id}'),
+                          key: ValueKey<String>(
+                            'override_price_btn_${item.id}',
+                          ),
                           onPressed: busy
                               ? null
                               : () => _showPriceOverrideSheet(context, item),
-                          icon: const Icon(Icons.price_change_outlined, size: 17),
+                          icon: const Icon(
+                            Icons.price_change_outlined,
+                            size: 17,
+                          ),
                           label: Text(
-                            vm.isOwner ? 'تعديل سعر الفرع' : 'طلب تعديل السعر',
+                            vm.isOwner ? 'تعديل سعر الفرع' : 'اقتراح سعر فرع',
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w800,

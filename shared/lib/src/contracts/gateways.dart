@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import '../models/domain_models.dart';
 
 class ServerHealthStatus {
@@ -33,12 +34,14 @@ class OtpVerifyResult {
   final String message;
   final int attemptsLeft;
   final int lockedUntil;
+  final int verifiedUntil;
 
   const OtpVerifyResult({
     required this.verified,
     required this.message,
     required this.attemptsLeft,
     required this.lockedUntil,
+    this.verifiedUntil = 0,
   });
 }
 
@@ -60,6 +63,13 @@ abstract class AuthGateway {
     required UserRole role,
   });
 
+  Future<AuthSession> bootstrapFirstOwner({
+    required String name,
+    required String phone,
+    required String password,
+    required String bootstrapSecret,
+  });
+
   Future<UserModel> fetchMe();
 
   Future<OtpChallengeResponse> requestOtp({
@@ -74,26 +84,40 @@ abstract class AuthGateway {
   });
 }
 
+abstract class RealtimeEventsGateway {
+  Future<RealtimeFeedModel> fetchEventsFeed({required int sinceSeq});
+
+  Future<void> registerPushDeviceToken({
+    required String token,
+    String platform = 'android',
+  });
+}
+
 class CartOrderItemInput {
   final String itemId;
   final int qty;
   final List<String> selectedOptions;
+  final String itemNote;
 
   const CartOrderItemInput({
     required this.itemId,
     required this.qty,
     this.selectedOptions = const <String>[],
+    this.itemNote = '',
   });
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'itemId': itemId,
         'qty': qty,
         'selectedOptions': selectedOptions,
+        if (itemNote.trim().isNotEmpty) 'itemNote': itemNote.trim(),
       };
 }
 
 abstract class CustomerCatalogAndOrderGateway {
   Future<List<BranchModel>> listBranches();
+
+  Future<List<CategoryModel>> listCategories();
 
   Future<RoutingResolutionModel> resolveRoutingAndMenu({
     double? lat,
@@ -113,10 +137,16 @@ abstract class CustomerCatalogAndOrderGateway {
     required String label,
     required String area,
     required String street,
+    String landmark = '',
     String? manualBranchId,
     String? voucherCode,
     String customerNote = '',
     required List<CartOrderItemInput> items,
+  });
+
+  Future<OrderModel> cancelOrder({
+    required String orderId,
+    String? reason,
   });
 
   Future<List<OrderModel>> listMyOrders();
@@ -146,6 +176,8 @@ abstract class BranchOperationsGateway {
 
   Future<OrderModel> markOrderReady(String orderId);
 
+  Future<OrderModel> confirmReturnedOrder(String orderId);
+
   Future<OrderModel> transferOrder({
     required String orderId,
     required String targetBranchId,
@@ -154,6 +186,12 @@ abstract class BranchOperationsGateway {
 
   Future<BranchModel> updateBranchStatus({
     required String branchId,
+    String? nameAr,
+    String? addressAr,
+    double? lat,
+    double? lng,
+    List<String>? zones,
+    int? deliveryFeePiasters,
     bool? isOpen,
     int? maxActiveOrders,
     String? printerIp,
@@ -169,6 +207,20 @@ abstract class BranchOperationsGateway {
     int? requestOverridePricePiasters,
     bool clearOverridePrice = false,
   });
+
+  Future<MenuItemModel> updateChoiceAvailability({
+    required String branchId,
+    required String itemId,
+    required String choiceId,
+    required bool isAvailable,
+  });
+}
+
+class AdminCatalogBundle {
+  final List<CategoryModel> categories;
+  final List<MenuItemModel> items;
+
+  const AdminCatalogBundle({required this.categories, required this.items});
 }
 
 abstract class OwnerAdminGateway {
@@ -182,15 +234,73 @@ abstract class OwnerAdminGateway {
     required List<String> zones,
     required int deliveryFeePiasters,
     int maxActiveOrders = 25,
+    String printerIp = '',
+    int printerPort = 9100,
   });
 
-  Future<String> createMenuItem({
+  Future<List<UserModel>> listStaffAccounts();
+
+  Future<UserModel> createStaffAccount({
+    required String name,
+    required String phone,
+    required String password,
+    required UserRole role,
+    String? branchId,
+  });
+
+  Future<CategoryModel> createCategory({
+    required String nameAr,
+    String? nameEn,
+    String iconKey = 'tagine',
+    String tintHex = '#5E2299',
+    int? sortOrder,
+  });
+
+  Future<AdminCatalogBundle> listAdminMenuItems({String? branchId});
+
+  Future<MenuItemModel> createFullMenuItem({
     required String categoryId,
     required String nameAr,
+    String nameEn = '',
     required String descriptionAr,
+    String descriptionEn = '',
+    String ingredientsAr = '',
     required int basePricePiasters,
+    int calories = 0,
+    int prepMinutes = 12,
+    double rating = 4.8,
+    String imageUrl = '',
+    bool forYou = true,
     String? branchOnlyId,
+    int sortOrder = 0,
+    bool isActive = true,
+    List<MenuOptionGroupModel> options = const <MenuOptionGroupModel>[],
+  });
+
+  Future<MenuItemModel> updateFullMenuItem({
+    required String itemId,
+    String? categoryId,
+    String? nameAr,
+    String? nameEn,
+    String? descriptionAr,
+    String? descriptionEn,
+    String? ingredientsAr,
+    int? basePricePiasters,
+    int? calories,
+    int? prepMinutes,
+    double? rating,
     String? imageUrl,
+    bool? forYou,
+    String? branchOnlyId,
+    bool clearBranchOnly = false,
+    int? sortOrder,
+    bool? isActive,
+    List<MenuOptionGroupModel>? options,
+  });
+
+  Future<UploadedMediaModel> uploadProductImage({
+    required Uint8List bytes,
+    String mimeType = 'image/webp',
   });
 
   Future<MenuItemModel> decidePriceOverride({
@@ -216,6 +326,12 @@ abstract class CourierOperationsGateway {
   Future<OrderModel> deliverOrderWithPin({
     required String orderId,
     required String pin,
+  });
+
+  Future<OrderModel> reportDeliveryFailed({
+    required String orderId,
+    required String reason,
+    String note = '',
   });
 
   Future<CourierCashSummaryModel> fetchCashSummary();

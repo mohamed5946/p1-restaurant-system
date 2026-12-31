@@ -186,7 +186,7 @@ class TcpEscPosPrinterService implements ReceiptPrinterGateway {
   static String _buildFallbackReceiptText(ThermalReceiptModel r) {
     const divider = '----------------------------------------';
     return <String>[
-      '        جولدن جريل - GOLDEN GRILL',
+      '              مطاعم قدورة - QADORA',
       r.branchNameAr,
       r.branchAddressAr,
       divider,
@@ -587,7 +587,7 @@ class ReceiptSpoolerController extends ChangeNotifier {
     const divider = '----------------------------------------';
     final preview = P1Formatters.toWesternDigits(
       <String>[
-        '        جولدن جريل - GOLDEN GRILL',
+        '              مطاعم قدورة - QADORA',
         '  $branchNameAr',
         '  $branchAddressAr',
         divider,
@@ -596,27 +596,23 @@ class ReceiptSpoolerController extends ChangeNotifier {
         'نقطة الاتصال: $endpointText',
         'البروتوكول: Raw TCP Socket ESC/POS',
         divider,
-        '1x ساندوتش جولدن سموك برجر  [165 جنيه]',
-        '   + صوص شيدر مدخن إضافي',
-        '1x بطاطس كريسبي بالتوابل    [45 جنيه]',
-        divider,
-        'الإجمالي التجريبي: 210 جنيه',
+        '1x فحص طباعة بون مطبخ قدورة',
         divider,
         '  الطابعة جاهزة لاستقبال طلبات المطبخ',
       ].join('\n'),
     );
 
     final testReceipt = ThermalReceiptModel(
-      orderNumber: 'TEST-9100',
+      orderNumber: 'QD-TEST',
       branchNameAr: branchNameAr,
       branchAddressAr: branchAddressAr,
       customerName: 'اختبار تشغيل المطبخ',
-      customerPhone: '01000000000',
+      customerPhone: '',
       deliveryAddressAr: branchAddressAr,
       customerNote: 'فحص اتصال الطابعة الحرارية وقص الورق التلقائي',
       printerIp: _configuredIp,
       printerPort: _configuredPort,
-      totalEgpText: '210 جنيه',
+      totalEgpText: '0 جنيه',
       escPosTextPreview: preview,
     );
 

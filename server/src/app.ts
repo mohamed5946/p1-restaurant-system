@@ -1,14 +1,25 @@
-import { ensureDemoAccountsSeeded } from './bootstrap.ts';
+import {
+  HybridMediaStorageAdapter,
+  type IMediaStorageAdapter,
+  type R2BucketLike,
+} from './adapters/media_storage_adapters.ts';
+import { ensureTestAccountsSeeded } from './bootstrap.ts';
 import type { IDatabaseAdapter } from './contracts/database.ts';
-import { BranchRoutingError, BranchRoutingService } from './domain/routing.ts';
 import { PricingValidationError } from './domain/pricing.ts';
+import { BranchRoutingError, BranchRoutingService } from './domain/routing.ts';
 import { OrderTransitionError } from './domain/state_machine.ts';
 import type { RequestedOrderItem, UserRecord, UserRole } from './domain/types.ts';
 import { CatalogRepository } from './repositories/catalog_repository.ts';
 import { OrderRepository } from './repositories/order_repository.ts';
 import { AuthValidationError, UserRepository } from './repositories/user_repository.ts';
-import { signAuthToken, validateImageUpload, verifyAuthToken } from './security/crypto.ts';
+import {
+  hashSimpleCode,
+  signAuthToken,
+  validateImageUpload,
+  verifyAuthToken,
+} from './security/crypto.ts';
 import { SlidingWindowRateLimiter } from './security/rate_limiter.ts';
+import { PushEventService, type FcmPushEnvConfig } from './services/push_event_service.ts';
 
 export interface AppConfig {
   readonly jwtSecret: string;
@@ -16,12 +27,19 @@ export interface AppConfig {
   readonly autoTransferSeconds: number;
   readonly demoOtpHint: boolean;
   readonly allowedOrigin: string;
+  readonly allowDemoSeed?: boolean;
   readonly seedPasscodePrefix?: string;
+  readonly ownerBootstrapSecret?: string;
+  readonly enforceSensitiveOtp?: boolean;
+  readonly mediaBucket?: R2BucketLike;
+  readonly fcmConfig?: FcmPushEnvConfig;
 }
 
 const CORS_HEADERS: Readonly<Record<string, string>> = {
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Client-App',
+  'Access-Control-Allow-Headers':
+    'Content-Type, Authorization, Idempotency-Key, If-None-Match, X-Client-App',
+  'Access-Control-Expose-Headers': 'ETag',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -35,8 +53,11 @@ function jsonResponse(
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
+      'Cache-Control': extraHeaders['Cache-Control'] ?? 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
       'Access-Control-Allow-Origin': originHeader,
       ...CORS_HEADERS,
       ...extraHeaders,
@@ -47,7 +68,7 @@ function jsonResponse(
 async function parseJsonBody(req: Request): Promise<Record<string, unknown>> {
   const text = await req.text();
   if (!text || text.trim().length === 0) return {};
-  if (text.length > 256 * 1024) {
+  if (text.length > 512 * 1024) {
     throw new AuthValidationError('حجم الطلب يتجاوز الحد المسموح', 413);
   }
   try {
@@ -70,12 +91,19 @@ function getClientIp(req: Request): string {
   );
 }
 
-export function createApp(db: IDatabaseAdapter, config: AppConfig) {
+export function createApp(
+  db: IDatabaseAdapter,
+  config: AppConfig,
+  mediaOverride?: IMediaStorageAdapter,
+) {
   const users = new UserRepository(db);
   const catalog = new CatalogRepository(db);
-  const orders = new OrderRepository(db, catalog);
+  const pushEvents = new PushEventService(db, config.fcmConfig);
+  const orders = new OrderRepository(db, catalog, pushEvents);
+  const media = mediaOverride ?? new HybridMediaStorageAdapter(db, config.mediaBucket);
   const routing = new BranchRoutingService();
   const rateLimiter = new SlidingWindowRateLimiter(db);
+  const enforceOtp = config.enforceSensitiveOtp !== false;
 
   async function requireAuth(
     req: Request,
@@ -96,12 +124,15 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
       throw new AuthValidationError('الحساب لم يعد موجودًا', 401);
     }
     if (allowedRoles && !allowedRoles.includes(user.role)) {
-      throw new AuthValidationError(
-        `غير مصرح لدور (${user.role}) بتنفيذ هذا الإجراء`,
-        403,
-      );
+      throw new AuthValidationError(`غير مصرح لدور (${user.role}) بتنفيذ هذا الإجراء`, 403);
     }
     return user;
+  }
+
+  function requireSensitiveOtpIfEnabled(user: UserRecord, nowMs: number): void {
+    if (enforceOtp) {
+      users.assertSensitiveActionVerified(user, nowMs);
+    }
   }
 
   async function enforceRateLimit(
@@ -129,6 +160,11 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
     return null;
   }
 
+  async function computeWeakEtag(payloadObj: unknown): Promise<string> {
+    const digest = await hashSimpleCode('etag', JSON.stringify(payloadObj));
+    return `W/"${digest.slice(0, 20)}"`;
+  }
+
   return {
     async handle(req: Request, nowMs: number = Date.now()): Promise<Response> {
       const startMs = Date.now();
@@ -143,18 +179,23 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           status: 204,
           headers: {
             'Access-Control-Allow-Origin': origin,
+            'X-Content-Type-Options': 'nosniff',
+            'X-Frame-Options': 'DENY',
+            'Referrer-Policy': 'no-referrer',
             ...CORS_HEADERS,
           },
         });
       }
 
-      // Block accidental sensitive file probes
       if (path.includes('/.') || path.endsWith('.env') || path.endsWith('.sql')) {
         return jsonResponse(404, { ok: false, error: 'المسار غير موجود' }, origin);
       }
 
       try {
-        await ensureDemoAccountsSeeded(db, config.seedPasscodePrefix);
+        // Strictly opt-in test fixture seeding ONLY (disabled in production!)
+        if (config.allowDemoSeed === true) {
+          await ensureTestAccountsSeeded(db, config.seedPasscodePrefix);
+        }
 
         // 1. Health check
         if (method === 'GET' && (path === '/' || path === '/api/v1/health')) {
@@ -163,7 +204,8 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
             200,
             {
               ok: true,
-              service: 'p1-restaurant-api',
+              service: 'qadora-restaurant-api',
+              brandAr: 'قدورة',
               requestId,
               serverTimeMs: nowMs,
               branchesCount: branches.length,
@@ -172,15 +214,57 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           );
         }
 
-        // 2. Auth: Register (Customer or Courier)
+        // 2. One-Time Production First-Owner Bootstrap (when zero owners exist)
+        if (method === 'POST' && path === '/api/v1/auth/bootstrap-owner') {
+          const rl = await enforceRateLimit(
+            'bootstrap_owner',
+            getClientIp(req),
+            5,
+            60_000,
+            origin,
+            nowMs,
+          );
+          if (rl) return rl;
+
+          const body = await parseJsonBody(req);
+          const owner = await users.bootstrapFirstOwner({
+            name: String(body.name ?? ''),
+            phone: String(body.phone ?? ''),
+            password: String(body.password ?? ''),
+            providedSecret: String(body.bootstrapSecret ?? ''),
+            configuredBootstrapSecret: config.ownerBootstrapSecret,
+            nowMs,
+          });
+          const token = await signAuthToken(
+            {
+              sub: owner.id,
+              role: owner.role,
+              phone: owner.phone,
+              name: owner.name,
+              branchId: null,
+              exp: nowMs + 7 * 24 * 60 * 60 * 1000,
+            },
+            config.jwtSecret,
+          );
+          return jsonResponse(201, { ok: true, token, user: owner }, origin);
+        }
+
+        // 3. Auth: Register (Customer or Courier)
         if (method === 'POST' && path === '/api/v1/auth/register') {
-          const rl = await enforceRateLimit('auth_register', getClientIp(req), 10, 60_000, origin, nowMs);
+          const rl = await enforceRateLimit(
+            'auth_register',
+            getClientIp(req),
+            10,
+            60_000,
+            origin,
+            nowMs,
+          );
           if (rl) return rl;
 
           const body = await parseJsonBody(req);
           const role = String(body.role ?? 'customer');
           if (role !== 'customer' && role !== 'courier') {
-            throw new AuthValidationError('التسجيل متاح للعميل أو الدليفري فقط', 403);
+            throw new AuthValidationError('التسجيل الذاتي متاح للعميل أو الدليفري فقط', 403);
           }
           const user = await users.register({
             name: String(body.name ?? ''),
@@ -203,9 +287,16 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(201, { ok: true, token, user }, origin);
         }
 
-        // 3. Auth: Login
+        // 4. Auth: Login
         if (method === 'POST' && path === '/api/v1/auth/login') {
-          const rl = await enforceRateLimit('auth_login', getClientIp(req), 12, 60_000, origin, nowMs);
+          const rl = await enforceRateLimit(
+            'auth_login',
+            getClientIp(req),
+            12,
+            60_000,
+            origin,
+            nowMs,
+          );
           if (rl) return rl;
 
           const body = await parseJsonBody(req);
@@ -231,13 +322,13 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(200, { ok: true, token, user }, origin);
         }
 
-        // 4. Auth: Current Session
+        // 5. Auth: Current Session
         if (method === 'GET' && path === '/api/v1/auth/me') {
           const user = await requireAuth(req, undefined, nowMs);
           return jsonResponse(200, { ok: true, user }, origin);
         }
 
-        // 5. Auth: 6-Digit Identity OTP Request & Verify
+        // 6. Auth: 6-Digit Identity OTP Request & Verify
         if (method === 'POST' && path === '/api/v1/auth/otp/request') {
           const rl = await enforceRateLimit('otp_req', getClientIp(req), 6, 60_000, origin, nowMs);
           if (rl) return rl;
@@ -254,14 +345,21 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
               ok: true,
               sent: true,
               expiresAt: challenge.expiresAt,
-              ...(config.demoOtpHint ? { demoCode: challenge.code } : {}),
+              ...(config.demoOtpHint === true ? { demoCode: challenge.code } : {}),
             },
             origin,
           );
         }
 
         if (method === 'POST' && path === '/api/v1/auth/otp/verify') {
-          const rl = await enforceRateLimit('otp_verify', getClientIp(req), 12, 60_000, origin, nowMs);
+          const rl = await enforceRateLimit(
+            'otp_verify',
+            getClientIp(req),
+            12,
+            60_000,
+            origin,
+            nowMs,
+          );
           if (rl) return rl;
 
           const body = await parseJsonBody(req);
@@ -271,21 +369,60 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
             code: String(body.code ?? ''),
             nowMs,
           });
-          return jsonResponse(result.verified ? 200 : result.lockedUntil > nowMs ? 423 : 400, {
-            ok: result.verified,
-            ...result,
-          }, origin);
+          return jsonResponse(
+            result.verified ? 200 : result.lockedUntil > nowMs ? 423 : 400,
+            {
+              ok: result.verified,
+              ...result,
+            },
+            origin,
+          );
         }
 
-        // 6. Public/Customer: Branches & Server-Authoritative Branch Routing + Menu
+        // 7. Public/Customer: Branches & Server-Authoritative Routing + Menu (with ETag cache validation)
         if (method === 'GET' && path === '/api/v1/branches') {
           const branches = await catalog.listBranches();
-          return jsonResponse(200, { ok: true, branches }, origin);
+          const etag = await computeWeakEtag(branches);
+          if (req.headers.get('If-None-Match') === etag) {
+            return new Response(null, {
+              status: 304,
+              headers: {
+                ETag: etag,
+                'Access-Control-Allow-Origin': origin,
+                ...CORS_HEADERS,
+              },
+            });
+          }
+          return jsonResponse(200, { ok: true, branches }, origin, { ETag: etag });
+        }
+
+        if (method === 'GET' && path === '/api/v1/categories') {
+          const categories = await catalog.listCategories();
+          return jsonResponse(200, { ok: true, categories }, origin);
         }
 
         if (method === 'POST' && path === '/api/v1/routing/resolve') {
           const body = await parseJsonBody(req);
           const branches = await catalog.listBranches();
+          const [categories, vouchers] = await Promise.all([
+            catalog.listCategories(),
+            catalog.listActiveVouchers(),
+          ]);
+
+          if (branches.length === 0) {
+            return jsonResponse(
+              422,
+              {
+                ok: false,
+                code: 'NO_BRANCHES_CONFIGURED',
+                error: 'لم تتم إضافة فروع مطعم قدورة بعد — يضيف المدير الفروع من لوحة الإدارة',
+                categories,
+                vouchers,
+              },
+              origin,
+            );
+          }
+
           const menusByBranch = await catalog.getMenusByBranchMap(branches);
           const reqItems = Array.isArray(body.items)
             ? body.items.map((x) => String((x as Record<string, unknown>).itemId ?? ''))
@@ -302,11 +439,7 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
             requiredItemIds: reqItems.filter((id) => id.length > 0),
           });
 
-          const [categories, items, vouchers] = await Promise.all([
-            catalog.listCategories(),
-            catalog.listMenuForBranch(decision.selectedBranch.id, false),
-            catalog.listActiveVouchers(),
-          ]);
+          const items = await catalog.listMenuForBranch(decision.selectedBranch.id, false, false);
 
           return jsonResponse(
             200,
@@ -325,24 +458,50 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
         }
 
         if (method === 'GET' && path === '/api/v1/menu') {
-          const branchId = url.searchParams.get('branchId') ?? 'br_nasr';
+          const branches = await catalog.listBranches();
+          const branchId = url.searchParams.get('branchId') ?? branches[0]?.id ?? '';
           const includeAll = url.searchParams.get('includeUnavailable') === '1';
+          const includeUnpublished = url.searchParams.get('includeUnpublished') === '1';
+          if (includeUnpublished) {
+            await requireAuth(req, ['owner', 'branch_staff'], nowMs);
+          }
           const [branch, categories, items, vouchers] = await Promise.all([
-            catalog.getBranchById(branchId),
+            branchId ? catalog.getBranchById(branchId) : Promise.resolve(null),
             catalog.listCategories(),
-            catalog.listMenuForBranch(branchId, includeAll),
+            branchId
+              ? catalog.listMenuForBranch(branchId, includeAll, includeUnpublished)
+              : Promise.resolve([]),
             catalog.listActiveVouchers(),
           ]);
           if (!branch) {
             return jsonResponse(404, { ok: false, error: 'الفرع غير موجود' }, origin);
           }
-          return jsonResponse(200, { ok: true, branch, categories, items, vouchers }, origin);
+          const payload = { ok: true, branch, categories, items, vouchers };
+          const etag = await computeWeakEtag(payload);
+          if (req.headers.get('If-None-Match') === etag) {
+            return new Response(null, {
+              status: 304,
+              headers: {
+                ETag: etag,
+                'Access-Control-Allow-Origin': origin,
+                ...CORS_HEADERS,
+              },
+            });
+          }
+          return jsonResponse(200, payload, origin, { ETag: etag });
         }
 
-        // 7. Orders: Create (Customer only + Idempotency + Deterministic Piaster Math)
+        // 8. Orders: Create, Cancel Before Accept, Accept, Ready, Transfer, Return Confirm
         if (method === 'POST' && path === '/api/v1/orders') {
           const customer = await requireAuth(req, ['customer'], nowMs);
-          const rl = await enforceRateLimit('create_order', customer.id, 15, 60_000, origin, nowMs);
+          const rl = await enforceRateLimit(
+            'create_order',
+            customer.id,
+            15,
+            60_000,
+            origin,
+            nowMs,
+          );
           if (rl) return rl;
 
           const body = await parseJsonBody(req);
@@ -358,6 +517,7 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
               selectedOptions: Array.isArray(obj.selectedOptions)
                 ? obj.selectedOptions.map(String)
                 : [],
+              itemNote: typeof obj.itemNote === 'string' ? obj.itemNote : '',
             };
           });
 
@@ -369,6 +529,7 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
             label: String(body.label ?? 'عنواني'),
             area: String(body.area ?? ''),
             street: String(body.street ?? ''),
+            landmark: typeof body.landmark === 'string' ? body.landmark : '',
             manualBranchId: typeof body.manualBranchId === 'string' ? body.manualBranchId : null,
             voucherCode: typeof body.voucherCode === 'string' ? body.voucherCode : null,
             customerNote: typeof body.customerNote === 'string' ? body.customerNote : '',
@@ -377,14 +538,9 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
             nowMs,
           });
 
-          return jsonResponse(
-            created.deduplicated ? 200 : 201,
-            { ok: true, ...created },
-            origin,
-          );
+          return jsonResponse(created.deduplicated ? 200 : 201, { ok: true, ...created }, origin);
         }
 
-        // 8. Orders: List & Overdue Escalation Sweep
         if (method === 'GET' && path === '/api/v1/orders') {
           const viewer = await requireAuth(req, undefined, nowMs);
           if (viewer.role === 'owner' || viewer.role === 'branch_staff') {
@@ -403,7 +559,6 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(200, { ok: true, orders: list }, origin);
         }
 
-        // Single Order Detail
         const orderDetailMatch = path.match(/^\/api\/v1\/orders\/([^/]+)$/);
         if (method === 'GET' && orderDetailMatch) {
           const viewer = await requireAuth(req, undefined, nowMs);
@@ -411,7 +566,20 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(200, { ok: true, order }, origin);
         }
 
-        // Branch Accept Order -> Preparing + Automatic Receipt Payload
+        // Customer Cancel Before Branch Acceptance
+        const cancelMatch = path.match(/^\/api\/v1\/orders\/([^/]+)\/cancel$/);
+        if (method === 'POST' && cancelMatch) {
+          const customer = await requireAuth(req, ['customer'], nowMs);
+          const body = await parseJsonBody(req);
+          const order = await orders.cancelOrderByCustomer({
+            orderId: cancelMatch[1],
+            customer,
+            reason: typeof body.reason === 'string' ? body.reason : undefined,
+            nowMs,
+          });
+          return jsonResponse(200, { ok: true, order }, origin);
+        }
+
         const acceptMatch = path.match(/^\/api\/v1\/orders\/([^/]+)\/accept$/);
         if (method === 'POST' && acceptMatch) {
           const actor = await requireAuth(req, ['branch_staff', 'owner'], nowMs);
@@ -423,7 +591,6 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(200, { ok: true, ...result }, origin);
         }
 
-        // Branch Mark Order Ready
         const readyMatch = path.match(/^\/api\/v1\/orders\/([^/]+)\/ready$/);
         if (method === 'POST' && readyMatch) {
           const actor = await requireAuth(req, ['branch_staff', 'owner'], nowMs);
@@ -435,7 +602,6 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(200, { ok: true, order }, origin);
         }
 
-        // Branch / Owner Transfer Order to Another Branch
         const transferMatch = path.match(/^\/api\/v1\/orders\/([^/]+)\/transfer$/);
         if (method === 'POST' && transferMatch) {
           const actor = await requireAuth(req, ['owner', 'branch_staff'], nowMs);
@@ -451,7 +617,18 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(200, { ok: true, order }, origin);
         }
 
-        // 9. Notifications (Customer / All Users)
+        const confirmReturnMatch = path.match(/^\/api\/v1\/orders\/([^/]+)\/confirm-return$/);
+        if (method === 'POST' && confirmReturnMatch) {
+          const actor = await requireAuth(req, ['branch_staff', 'owner'], nowMs);
+          const order = await orders.branchConfirmReturnedOrder({
+            orderId: confirmReturnMatch[1],
+            actor,
+            nowMs,
+          });
+          return jsonResponse(200, { ok: true, order }, origin);
+        }
+
+        // 9. Notifications & Realtime Push Event Feed / SSE Stream / Device Token Registration
         if (method === 'GET' && path === '/api/v1/notifications') {
           const user = await requireAuth(req, undefined, nowMs);
           const list = await db.queryAll<Record<string, unknown>>(
@@ -469,21 +646,82 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(200, { ok: true }, origin);
         }
 
-        // 10. Branch & Owner Controls (Open/Close, Capacity, Printer IP, Menu Availability, Price Overrides)
+        if (method === 'POST' && path === '/api/v1/push/register-token') {
+          const user = await requireAuth(req, undefined, nowMs);
+          const body = await parseJsonBody(req);
+          await pushEvents.registerDeviceToken({
+            user,
+            token: String(body.token ?? ''),
+            platform: typeof body.platform === 'string' ? body.platform : 'android',
+            nowMs,
+          });
+          return jsonResponse(200, { ok: true }, origin);
+        }
+
+        if (method === 'GET' && path === '/api/v1/events/feed') {
+          const viewer = await requireAuth(req, undefined, nowMs);
+          const sinceSeq = Number(url.searchParams.get('since') ?? '0') || 0;
+          const feed = await pushEvents.listEventsForUser({ viewer, sinceSeq });
+          return jsonResponse(200, { ok: true, ...feed }, origin);
+        }
+
+        if (method === 'GET' && path === '/api/v1/events/stream') {
+          const viewer = await requireAuth(req, undefined, nowMs);
+          const sinceSeq = Number(url.searchParams.get('since') ?? '0') || 0;
+          const feed = await pushEvents.listEventsForUser({ viewer, sinceSeq });
+          const lines: string[] = [
+            `event: sync`,
+            `data: ${JSON.stringify({ latestSeq: feed.latestSeq, events: feed.events })}`,
+            '',
+          ];
+          return new Response(lines.join('\n'), {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-store',
+              'Access-Control-Allow-Origin': origin,
+              ...CORS_HEADERS,
+            },
+          });
+        }
+
+        // 10. Branch & Owner Controls + Full Product & Option Groups CRUD
         const branchStatusMatch = path.match(/^\/api\/v1\/branches\/([^/]+)\/status$/);
         if (method === 'PATCH' && branchStatusMatch) {
           const actor = await requireAuth(req, ['branch_staff', 'owner'], nowMs);
           const targetBranchId = branchStatusMatch[1];
           if (
             actor.role === 'branch_staff' &&
-            actor.branchId &&
             actor.branchId !== targetBranchId
           ) {
             throw new AuthValidationError('لا يمكنك تعديل إعدادات فرع آخر', 403);
           }
           const body = await parseJsonBody(req);
+          if (
+            actor.role === 'owner' &&
+            (body.nameAr !== undefined ||
+              body.addressAr !== undefined ||
+              body.deliveryFeePiasters !== undefined ||
+              body.zones !== undefined)
+          ) {
+            requireSensitiveOtpIfEnabled(actor, nowMs);
+          }
           const branch = await catalog.updateBranchSettings({
             branchId: targetBranchId,
+            nameAr: typeof body.nameAr === 'string' ? body.nameAr : undefined,
+            nameEn: typeof body.nameEn === 'string' ? body.nameEn : undefined,
+            addressAr: typeof body.addressAr === 'string' ? body.addressAr : undefined,
+            lat: typeof body.lat === 'number' ? body.lat : undefined,
+            lng: typeof body.lng === 'number' ? body.lng : undefined,
+            deliveryRadiusKm:
+              typeof body.deliveryRadiusKm === 'number' ? body.deliveryRadiusKm : undefined,
+            zones: Array.isArray(body.zones) ? body.zones.map(String) : undefined,
+            deliveryFeePiasters:
+              typeof body.deliveryFeePiasters === 'number'
+                ? body.deliveryFeePiasters
+                : undefined,
+            prepBaseMinutes:
+              typeof body.prepBaseMinutes === 'number' ? body.prepBaseMinutes : undefined,
             isOpen: typeof body.isOpen === 'boolean' ? body.isOpen : undefined,
             maxActiveOrders:
               typeof body.maxActiveOrders === 'number' ? body.maxActiveOrders : undefined,
@@ -494,9 +732,11 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
         }
 
         if (method === 'POST' && path === '/api/v1/branches') {
-          await requireAuth(req, ['owner'], nowMs);
+          const owner = await requireAuth(req, ['owner'], nowMs);
+          requireSensitiveOtpIfEnabled(owner, nowMs);
           const body = await parseJsonBody(req);
           const branch = await catalog.createBranch({
+            id: typeof body.id === 'string' ? body.id : undefined,
             nameAr: String(body.nameAr ?? ''),
             nameEn: String(body.nameEn ?? body.nameAr ?? ''),
             addressAr: String(body.addressAr ?? ''),
@@ -505,20 +745,68 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
             deliveryRadiusKm: Number(body.deliveryRadiusKm ?? 8.5),
             zones: Array.isArray(body.zones) ? body.zones.map(String) : [],
             deliveryFeePiasters: Number(body.deliveryFeePiasters ?? 2500),
+            prepBaseMinutes:
+              typeof body.prepBaseMinutes === 'number' ? body.prepBaseMinutes : 15,
             maxActiveOrders:
               typeof body.maxActiveOrders === 'number' ? body.maxActiveOrders : 25,
+            printerIp: typeof body.printerIp === 'string' ? body.printerIp : '',
+            printerPort: typeof body.printerPort === 'number' ? body.printerPort : 9100,
           });
           return jsonResponse(201, { ok: true, branch }, origin);
+        }
+
+        if (method === 'GET' && path === '/api/v1/admin/staff') {
+          await requireAuth(req, ['owner'], nowMs);
+          const staff = await users.listStaffAccounts();
+          return jsonResponse(200, { ok: true, staff }, origin);
+        }
+
+        if (method === 'POST' && path === '/api/v1/admin/staff') {
+          const owner = await requireAuth(req, ['owner'], nowMs);
+          requireSensitiveOtpIfEnabled(owner, nowMs);
+          const body = await parseJsonBody(req);
+          const role = body.role === 'owner' ? 'owner' : 'branch_staff';
+          const created = await users.createStaffAccount({
+            name: String(body.name ?? ''),
+            phone: String(body.phone ?? ''),
+            password: String(body.password ?? ''),
+            role,
+            branchId: typeof body.branchId === 'string' ? body.branchId : null,
+            nowMs,
+          });
+          return jsonResponse(201, { ok: true, user: created }, origin);
+        }
+
+        const branchChoiceMatch = path.match(
+          /^\/api\/v1\/branches\/([^/]+)\/items\/([^/]+)\/choices\/([^/]+)$/,
+        );
+        if (method === 'PATCH' && branchChoiceMatch) {
+          const actor = await requireAuth(req, ['branch_staff', 'owner'], nowMs);
+          const [, branchId, itemId, choiceId] = branchChoiceMatch;
+          if (actor.role === 'branch_staff' && actor.branchId !== branchId) {
+            throw new AuthValidationError('لا يمكنك تعديل إضافات فرع آخر', 403);
+          }
+          const body = await parseJsonBody(req);
+          const item = await catalog.updateBranchChoiceAvailability({
+            branchId,
+            itemId,
+            choiceId,
+            isAvailable: body.isAvailable !== false,
+          });
+          return jsonResponse(200, { ok: true, item }, origin);
         }
 
         const branchItemMatch = path.match(/^\/api\/v1\/branches\/([^/]+)\/items\/([^/]+)$/);
         if (method === 'PATCH' && branchItemMatch) {
           const actor = await requireAuth(req, ['branch_staff', 'owner'], nowMs);
           const [, branchId, itemId] = branchItemMatch;
-          if (actor.role === 'branch_staff' && actor.branchId && actor.branchId !== branchId) {
+          if (actor.role === 'branch_staff' && actor.branchId !== branchId) {
             throw new AuthValidationError('لا يمكنك تعديل منيو فرع آخر', 403);
           }
           const body = await parseJsonBody(req);
+          if (actor.role === 'owner' && body.requestOverridePricePiasters !== undefined) {
+            requireSensitiveOtpIfEnabled(actor, nowMs);
+          }
           const item = await catalog.updateBranchItemControl({
             branchId,
             itemId,
@@ -540,6 +828,7 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
         );
         if (method === 'POST' && priceDecisionMatch) {
           const owner = await requireAuth(req, ['owner'], nowMs);
+          requireSensitiveOtpIfEnabled(owner, nowMs);
           const body = await parseJsonBody(req);
           const item = await catalog.decidePriceOverride({
             branchId: priceDecisionMatch[1],
@@ -550,24 +839,98 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(200, { ok: true, item }, origin);
         }
 
-        if (method === 'POST' && path === '/api/v1/admin/menu-items') {
-          await requireAuth(req, ['owner'], nowMs);
+        if (method === 'POST' && path === '/api/v1/admin/categories') {
+          const owner = await requireAuth(req, ['owner'], nowMs);
+          requireSensitiveOtpIfEnabled(owner, nowMs);
           const body = await parseJsonBody(req);
-          const itemId = await catalog.createMenuItem({
-            categoryId: String(body.categoryId ?? 'burger'),
+          const category = await catalog.createCategory({
+            id: typeof body.id === 'string' ? body.id : undefined,
+            nameAr: String(body.nameAr ?? ''),
+            nameEn: typeof body.nameEn === 'string' ? body.nameEn : undefined,
+            iconKey: typeof body.iconKey === 'string' ? body.iconKey : undefined,
+            tintHex: typeof body.tintHex === 'string' ? body.tintHex : undefined,
+            sortOrder: typeof body.sortOrder === 'number' ? body.sortOrder : undefined,
+          });
+          return jsonResponse(201, { ok: true, category }, origin);
+        }
+
+        if (method === 'GET' && path === '/api/v1/admin/menu-items') {
+          await requireAuth(req, ['owner', 'branch_staff'], nowMs);
+          const branchId = url.searchParams.get('branchId');
+          const [categories, items] = await Promise.all([
+            catalog.listCategories(),
+            catalog.listAllMenuItemsForAdmin(branchId),
+          ]);
+          return jsonResponse(200, { ok: true, categories, items }, origin);
+        }
+
+        if (method === 'POST' && path === '/api/v1/admin/menu-items') {
+          const owner = await requireAuth(req, ['owner'], nowMs);
+          requireSensitiveOtpIfEnabled(owner, nowMs);
+          const body = await parseJsonBody(req);
+          const item = await catalog.createMenuItem({
+            id: typeof body.id === 'string' ? body.id : undefined,
+            categoryId: String(body.categoryId ?? 'koshary'),
             nameAr: String(body.nameAr ?? ''),
             nameEn: typeof body.nameEn === 'string' ? body.nameEn : undefined,
             descriptionAr: String(body.descriptionAr ?? ''),
-            basePricePiasters: Number(body.basePricePiasters ?? 10000),
-            calories: typeof body.calories === 'number' ? body.calories : 420,
+            descriptionEn:
+              typeof body.descriptionEn === 'string' ? body.descriptionEn : undefined,
+            ingredientsAr:
+              typeof body.ingredientsAr === 'string' ? body.ingredientsAr : undefined,
+            basePricePiasters: Number(body.basePricePiasters ?? 0),
+            calories: typeof body.calories === 'number' ? body.calories : 0,
             prepMinutes: typeof body.prepMinutes === 'number' ? body.prepMinutes : 12,
-            imageUrl: typeof body.imageUrl === 'string' ? body.imageUrl : undefined,
+            rating: typeof body.rating === 'number' ? body.rating : 4.8,
+            reviewsLabel: typeof body.reviewsLabel === 'string' ? body.reviewsLabel : 'جديد',
+            imageUrl: typeof body.imageUrl === 'string' ? body.imageUrl : '',
+            forYou: typeof body.forYou === 'boolean' ? body.forYou : true,
             branchOnlyId:
               typeof body.branchOnlyId === 'string' && body.branchOnlyId.length > 0
                 ? body.branchOnlyId
                 : null,
+            sortOrder: typeof body.sortOrder === 'number' ? body.sortOrder : 0,
+            isActive: typeof body.isActive === 'boolean' ? body.isActive : true,
+            options: body.options,
           });
-          return jsonResponse(201, { ok: true, itemId }, origin);
+          return jsonResponse(201, { ok: true, itemId: item.id, item }, origin);
+        }
+
+        const adminMenuItemMatch = path.match(/^\/api\/v1\/admin\/menu-items\/([^/]+)$/);
+        if (method === 'PATCH' && adminMenuItemMatch) {
+          const owner = await requireAuth(req, ['owner'], nowMs);
+          requireSensitiveOtpIfEnabled(owner, nowMs);
+          const body = await parseJsonBody(req);
+          const item = await catalog.updateMenuItem({
+            itemId: adminMenuItemMatch[1],
+            categoryId: typeof body.categoryId === 'string' ? body.categoryId : undefined,
+            nameAr: typeof body.nameAr === 'string' ? body.nameAr : undefined,
+            nameEn: typeof body.nameEn === 'string' ? body.nameEn : undefined,
+            descriptionAr:
+              typeof body.descriptionAr === 'string' ? body.descriptionAr : undefined,
+            descriptionEn:
+              typeof body.descriptionEn === 'string' ? body.descriptionEn : undefined,
+            ingredientsAr:
+              typeof body.ingredientsAr === 'string' ? body.ingredientsAr : undefined,
+            basePricePiasters:
+              typeof body.basePricePiasters === 'number' ? body.basePricePiasters : undefined,
+            calories: typeof body.calories === 'number' ? body.calories : undefined,
+            prepMinutes: typeof body.prepMinutes === 'number' ? body.prepMinutes : undefined,
+            rating: typeof body.rating === 'number' ? body.rating : undefined,
+            reviewsLabel: typeof body.reviewsLabel === 'string' ? body.reviewsLabel : undefined,
+            imageUrl: typeof body.imageUrl === 'string' ? body.imageUrl : undefined,
+            forYou: typeof body.forYou === 'boolean' ? body.forYou : undefined,
+            branchOnlyId:
+              body.branchOnlyId === null
+                ? null
+                : typeof body.branchOnlyId === 'string'
+                  ? body.branchOnlyId
+                  : undefined,
+            sortOrder: typeof body.sortOrder === 'number' ? body.sortOrder : undefined,
+            isActive: typeof body.isActive === 'boolean' ? body.isActive : undefined,
+            options: body.options !== undefined ? body.options : undefined,
+          });
+          return jsonResponse(200, { ok: true, item }, origin);
         }
 
         if (method === 'GET' && path === '/api/v1/admin/dashboard') {
@@ -602,8 +965,17 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
             courier,
             lat: latParam ? Number(latParam) : null,
             lng: lngParam ? Number(lngParam) : null,
+            nowMs,
           });
-          return jsonResponse(200, { ok: true, orders: readyOrders }, origin);
+          return jsonResponse(
+            200,
+            {
+              ok: true,
+              isOnline: courier.isOnline,
+              orders: readyOrders,
+            },
+            origin,
+          );
         }
 
         const pickupMatch = path.match(/^\/api\/v1\/courier\/orders\/([^/]+)\/pickup$/);
@@ -640,6 +1012,22 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(200, { ok: true, order }, origin);
         }
 
+        const failDeliveryMatch = path.match(
+          /^\/api\/v1\/courier\/orders\/([^/]+)\/fail-delivery$/,
+        );
+        if (method === 'POST' && failDeliveryMatch) {
+          const courier = await requireAuth(req, ['courier'], nowMs);
+          const body = await parseJsonBody(req);
+          const order = await orders.courierReportDeliveryFailed({
+            orderId: failDeliveryMatch[1],
+            courier,
+            reason: String(body.reason ?? ''),
+            note: typeof body.note === 'string' ? body.note : '',
+            nowMs,
+          });
+          return jsonResponse(200, { ok: true, order }, origin);
+        }
+
         if (method === 'GET' && path === '/api/v1/courier/cash-summary') {
           const courier = await requireAuth(req, ['courier'], nowMs);
           const summary = await orders.getCourierCashSummary(courier);
@@ -657,18 +1045,14 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           return jsonResponse(201, { ok: true, ...summary }, origin);
         }
 
-        // 12. Media Upload Security Validator (Type + Magic Bytes + 2MB Cap)
+        // 12. Media Upload, Magic-Byte Validation, Storage (R2 / D1) & Immutable Serving
         if (method === 'POST' && path === '/api/v1/media/validate-upload') {
           await requireAuth(req, ['owner', 'branch_staff'], nowMs);
           const contentType = req.headers.get('Content-Type') ?? '';
           const buffer = await req.arrayBuffer();
           const check = validateImageUpload(contentType, new Uint8Array(buffer));
           if (!check.ok) {
-            return jsonResponse(
-              check.statusCode,
-              { ok: false, error: check.reasonAr },
-              origin,
-            );
+            return jsonResponse(check.statusCode, { ok: false, error: check.reasonAr }, origin);
           }
           return jsonResponse(
             200,
@@ -681,6 +1065,71 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           );
         }
 
+        if (method === 'POST' && path === '/api/v1/media/upload') {
+          const actor = await requireAuth(req, ['owner', 'branch_staff'], nowMs);
+          const rl = await enforceRateLimit('media_upload', actor.id, 15, 60_000, origin, nowMs);
+          if (rl) return rl;
+
+          const contentType = req.headers.get('Content-Type') ?? '';
+          const buffer = await req.arrayBuffer();
+          const bytes = new Uint8Array(buffer);
+          const check = validateImageUpload(contentType, bytes);
+          if (!check.ok || !check.detectedMime) {
+            return jsonResponse(check.statusCode, { ok: false, error: check.reasonAr }, origin);
+          }
+
+          const stored = await media.storeImage({
+            bytes,
+            mimeType: check.detectedMime,
+            uploadedBy: actor.id,
+            nowMs,
+          });
+          return jsonResponse(
+            201,
+            {
+              ok: true,
+              assetId: stored.id,
+              imageUrl: `${url.origin}${stored.urlPath}`,
+              relativePath: stored.urlPath,
+              detectedMime: check.detectedMime,
+              sizeBytes: stored.sizeBytes,
+            },
+            origin,
+          );
+        }
+
+        const mediaGetMatch = path.match(/^\/api\/v1\/media\/([^/]+)$/);
+        if (method === 'GET' && mediaGetMatch) {
+          const assetId = mediaGetMatch[1];
+          const inm = req.headers.get('If-None-Match');
+          const etag = `"${assetId}"`;
+          if (inm === etag) {
+            return new Response(null, {
+              status: 304,
+              headers: {
+                ETag: etag,
+                'Cache-Control': 'public, max-age=31536000, immutable',
+                'Access-Control-Allow-Origin': origin,
+              },
+            });
+          }
+          const loaded = await media.loadImage(assetId);
+          if (!loaded) {
+            return jsonResponse(404, { ok: false, error: 'الصورة غير موجودة' }, origin);
+          }
+          return new Response(loaded.bytes, {
+            status: 200,
+            headers: {
+              'Content-Type': loaded.mimeType,
+              'Content-Length': String(loaded.sizeBytes),
+              ETag: etag,
+              'Cache-Control': 'public, max-age=31536000, immutable',
+              'X-Content-Type-Options': 'nosniff',
+              'Access-Control-Allow-Origin': origin,
+            },
+          });
+        }
+
         return jsonResponse(404, { ok: false, error: 'نقطة النهاية غير موجودة' }, origin);
       } catch (err) {
         let status = 500;
@@ -690,7 +1139,7 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
         if (err instanceof AuthValidationError) {
           status = err.statusCode;
           message = err.message;
-          code = 'AUTH_ERROR';
+          code = err.errorCode;
         } else if (err instanceof PricingValidationError) {
           status = 400;
           message = err.message;
@@ -709,7 +1158,6 @@ export function createApp(db: IDatabaseAdapter, config: AppConfig) {
           code = 'BAD_REQUEST';
         }
 
-        // Structured JSON observability log — NEVER logs tokens, passwords, or secrets
         console.log(
           JSON.stringify({
             level: status >= 500 ? 'error' : 'warn',

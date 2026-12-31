@@ -13,6 +13,7 @@ export interface ThermalReceiptPayload {
   readonly lines: ReadonlyArray<{
     readonly nameAr: string;
     readonly modsAr: string;
+    readonly itemNote: string;
     readonly qty: number;
     readonly unitEgpText: string;
     readonly lineEgpText: string;
@@ -42,8 +43,11 @@ export function buildThermalReceipt(input: {
 }): ThermalReceiptPayload {
   const orderNumber = String(input.order.order_number);
   const customerName = String(input.order.customer_name);
-  const customerPhone = String(input.order.customer_phone);
-  const deliveryAddressAr = `${input.order.delivery_label} — ${input.order.delivery_area}، ${input.order.delivery_street}`;
+  // Privacy rule: branch receipts never carry the customer phone.
+  const customerPhone = '';
+  const landmark = String(input.order.delivery_landmark ?? '').trim();
+  const baseAddr = `${input.order.delivery_label} — ${input.order.delivery_area}، ${input.order.delivery_street}`;
+  const deliveryAddressAr = landmark.length > 0 ? `${baseAddr} (${landmark})` : baseAddr;
   const customerNote = String(input.order.customer_note ?? '');
   const subtotal = Number(input.order.subtotal_piasters);
   const discount = Number(input.order.discount_piasters);
@@ -53,6 +57,7 @@ export function buildThermalReceipt(input: {
   const lines = input.items.map((i) => ({
     nameAr: String(i.name_ar),
     modsAr: String(i.mods_summary_ar ?? ''),
+    itemNote: String(i.item_note ?? ''),
     qty: Number(i.qty),
     unitEgpText: formatPiastersExact(Number(i.unit_price_piasters)),
     lineEgpText: formatPiastersExact(Number(i.line_total_piasters)),
@@ -60,27 +65,29 @@ export function buildThermalReceipt(input: {
 
   const divider = '----------------------------------------';
   const textLines: string[] = [
-    '          جولدن جريل - GOLDEN GRILL',
+    '              مطاعم قدورة - QADORA',
     `  ${input.branch.nameAr}`,
     `  ${input.branch.addressAr}`,
     divider,
     `طلب رقم: ${orderNumber}`,
     `العميل: ${customerName}`,
-    `موبايل: ${customerPhone}`,
     `العنوان: ${deliveryAddressAr}`,
     divider,
   ];
 
   for (const l of lines) {
     textLines.push(`${l.qty}x ${l.nameAr}  [${l.lineEgpText}]`);
-    if (l.modsAr && l.modsAr !== 'عادي') {
+    if (l.modsAr && l.modsAr !== 'عادي' && l.modsAr !== 'بدون إضافات') {
       textLines.push(`   + ${l.modsAr}`);
+    }
+    if (l.itemNote.trim().length > 0) {
+      textLines.push(`   * ملاحظة الصنف: ${l.itemNote.trim()}`);
     }
   }
 
   if (customerNote.trim().length > 0) {
     textLines.push(divider);
-    textLines.push(`ملاحظة: ${customerNote}`);
+    textLines.push(`ملاحظة الطلب: ${customerNote}`);
   }
 
   textLines.push(divider);
@@ -89,9 +96,9 @@ export function buildThermalReceipt(input: {
     textLines.push(`الخصم: -${formatPiastersExact(discount)}`);
   }
   textLines.push(`التوصيل: ${deliveryFee === 0 ? 'مجاني' : formatPiastersExact(deliveryFee)}`);
-  textLines.push(`الإجمالي المطلوب (نقدي): ${formatPiastersExact(total)}`);
+  textLines.push(`الإجمالي المطلوب نقدًا (COD): ${formatPiastersExact(total)}`);
   textLines.push(divider);
-  textLines.push('  شكرًا لطلبكم من جولدن جريل');
+  textLines.push('    شكرًا لطلبكم من قدورة - بالهنا والشفا');
 
   return {
     orderNumber,

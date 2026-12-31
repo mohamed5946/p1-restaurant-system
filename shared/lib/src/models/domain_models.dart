@@ -22,7 +22,7 @@ enum UserRole {
       case UserRole.customer:
         return 'عميل';
       case UserRole.branchStaff:
-        return 'مدير فرع';
+        return 'مسؤول فرع';
       case UserRole.courier:
         return 'مندوب دليفري';
       case UserRole.owner:
@@ -50,7 +50,9 @@ enum OrderStatus {
   ready,
   outForDelivery,
   delivered,
-  cancelled;
+  cancelled,
+  returningToBranch,
+  returnedToBranch;
 
   String get wireValue {
     switch (this) {
@@ -66,25 +68,42 @@ enum OrderStatus {
         return 'delivered';
       case OrderStatus.cancelled:
         return 'cancelled';
+      case OrderStatus.returningToBranch:
+        return 'returning_to_branch';
+      case OrderStatus.returnedToBranch:
+        return 'returned_to_branch';
     }
   }
 
   String get labelAr {
     switch (this) {
       case OrderStatus.pendingAcceptance:
-        return 'بانتظار قبول الفرع';
+        return 'في انتظار قبول الفرع';
       case OrderStatus.preparing:
         return 'جارٍ التحضير';
       case OrderStatus.ready:
-        return 'جاهز للاستلام';
+        return 'جاهز لاستلام الدليفري';
       case OrderStatus.outForDelivery:
-        return 'مع الدليفري في الطريق';
+        return 'خرج للتوصيل';
       case OrderStatus.delivered:
         return 'تم التسليم';
       case OrderStatus.cancelled:
         return 'ملغي';
+      case OrderStatus.returningToBranch:
+        return 'فشل التوصيل — راجع للفرع';
+      case OrderStatus.returnedToBranch:
+        return 'مرتجع تم استلامه بالفرع';
     }
   }
+
+  bool get isTerminal =>
+      this == OrderStatus.delivered ||
+      this == OrderStatus.cancelled ||
+      this == OrderStatus.returnedToBranch;
+
+  bool get isFailedOrReturned =>
+      this == OrderStatus.returningToBranch ||
+      this == OrderStatus.returnedToBranch;
 
   static OrderStatus fromWire(String raw) {
     switch (raw) {
@@ -98,6 +117,10 @@ enum OrderStatus {
         return OrderStatus.delivered;
       case 'cancelled':
         return OrderStatus.cancelled;
+      case 'returning_to_branch':
+        return OrderStatus.returningToBranch;
+      case 'returned_to_branch':
+        return OrderStatus.returnedToBranch;
       default:
         return OrderStatus.pendingAcceptance;
     }
@@ -114,6 +137,7 @@ class UserModel {
   final double? lat;
   final double? lng;
   final bool verifiedIdentity;
+  final int verifiedUntil;
 
   const UserModel({
     required this.id,
@@ -125,7 +149,13 @@ class UserModel {
     this.lat,
     this.lng,
     this.verifiedIdentity = false,
+    this.verifiedUntil = 0,
   });
+
+  bool isSensitiveSessionActive([int? nowMs]) {
+    final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return verifiedIdentity && verifiedUntil >= ts;
+  }
 
   factory UserModel.fromJson(Map<String, dynamic> j) {
     return UserModel(
@@ -138,6 +168,7 @@ class UserModel {
       lat: (j['lat'] as num?)?.toDouble(),
       lng: (j['lng'] as num?)?.toDouble(),
       verifiedIdentity: j['verifiedIdentity'] == true || j['verified_identity'] == 1,
+      verifiedUntil: ((j['verifiedUntil'] ?? j['verified_until'] ?? 0) as num).toInt(),
     );
   }
 
@@ -151,6 +182,7 @@ class UserModel {
         'lat': lat,
         'lng': lng,
         'verifiedIdentity': verifiedIdentity,
+        'verifiedUntil': verifiedUntil,
       };
 }
 
@@ -190,7 +222,11 @@ class BranchModel {
   final String printerIp;
   final int printerPort;
   final int totalOrdersCount;
+  final int todayOrdersCount;
   final int revenuePiasters;
+  final int deliveredRevenuePiasters;
+  final int returningOrdersCount;
+  final bool printerConfigured;
 
   const BranchModel({
     required this.id,
@@ -209,7 +245,11 @@ class BranchModel {
     required this.printerIp,
     required this.printerPort,
     this.totalOrdersCount = 0,
+    this.todayOrdersCount = 0,
     this.revenuePiasters = 0,
+    this.deliveredRevenuePiasters = 0,
+    this.returningOrdersCount = 0,
+    this.printerConfigured = false,
   });
 
   factory BranchModel.fromJson(Map<String, dynamic> j) {
@@ -217,13 +257,14 @@ class BranchModel {
     final zones = rawZones is List
         ? rawZones.map((e) => e.toString()).toList()
         : <String>[];
+    final ip = (j['printerIp'] ?? j['printer_ip'] ?? '').toString();
     return BranchModel(
       id: (j['id'] ?? '').toString(),
       nameAr: (j['nameAr'] ?? j['name_ar'] ?? '').toString(),
       nameEn: (j['nameEn'] ?? j['name_en'] ?? '').toString(),
       addressAr: (j['addressAr'] ?? j['address_ar'] ?? '').toString(),
-      lat: ((j['lat'] as num?) ?? 30.0626).toDouble(),
-      lng: ((j['lng'] as num?) ?? 31.3357).toDouble(),
+      lat: ((j['lat'] as num?) ?? 30.0444).toDouble(),
+      lng: ((j['lng'] as num?) ?? 31.2357).toDouble(),
       deliveryRadiusKm: ((j['deliveryRadiusKm'] ?? j['delivery_radius_km'] ?? 8.5) as num).toDouble(),
       zones: zones,
       isOpen: j['isOpen'] == true || j['is_open'] == 1,
@@ -231,10 +272,14 @@ class BranchModel {
       activeOrdersCount: ((j['activeOrdersCount'] ?? j['active_orders_count'] ?? 0) as num).toInt(),
       prepBaseMinutes: ((j['prepBaseMinutes'] ?? j['prep_base_minutes'] ?? 14) as num).toInt(),
       deliveryFeePiasters: ((j['deliveryFeePiasters'] ?? j['delivery_fee_piasters'] ?? 2500) as num).toInt(),
-      printerIp: (j['printerIp'] ?? j['printer_ip'] ?? '').toString(),
+      printerIp: ip,
       printerPort: ((j['printerPort'] ?? j['printer_port'] ?? 9100) as num).toInt(),
       totalOrdersCount: ((j['totalOrdersCount'] ?? 0) as num).toInt(),
+      todayOrdersCount: ((j['todayOrdersCount'] ?? 0) as num).toInt(),
       revenuePiasters: ((j['revenuePiasters'] ?? 0) as num).toInt(),
+      deliveredRevenuePiasters: ((j['deliveredRevenuePiasters'] ?? 0) as num).toInt(),
+      returningOrdersCount: ((j['returningOrdersCount'] ?? 0) as num).toInt(),
+      printerConfigured: j['printerConfigured'] == true || ip.trim().isNotEmpty,
     );
   }
 
@@ -255,7 +300,11 @@ class BranchModel {
         'printerIp': printerIp,
         'printerPort': printerPort,
         'totalOrdersCount': totalOrdersCount,
+        'todayOrdersCount': todayOrdersCount,
         'revenuePiasters': revenuePiasters,
+        'deliveredRevenuePiasters': deliveredRevenuePiasters,
+        'returningOrdersCount': returningOrdersCount,
+        'printerConfigured': printerConfigured,
       };
 }
 
@@ -292,6 +341,7 @@ class CategoryModel {
   final String nameEn;
   final String iconKey;
   final String tintHex;
+  final int sortOrder;
 
   const CategoryModel({
     required this.id,
@@ -299,70 +349,120 @@ class CategoryModel {
     required this.nameEn,
     required this.iconKey,
     required this.tintHex,
+    this.sortOrder = 0,
   });
 
   factory CategoryModel.fromJson(Map<String, dynamic> j) => CategoryModel(
         id: (j['id'] ?? '').toString(),
         nameAr: (j['nameAr'] ?? j['name_ar'] ?? '').toString(),
         nameEn: (j['nameEn'] ?? j['name_en'] ?? '').toString(),
-        iconKey: (j['iconKey'] ?? j['icon_key'] ?? 'burger').toString(),
-        tintHex: (j['tintHex'] ?? j['tint_hex'] ?? '#4F8C12').toString(),
+        iconKey: (j['iconKey'] ?? j['icon_key'] ?? 'koshary').toString(),
+        tintHex: (j['tintHex'] ?? j['tint_hex'] ?? '#5E2299').toString(),
+        sortOrder: ((j['sortOrder'] ?? j['sort_order'] ?? 0) as num).toInt(),
       );
 }
 
 class MenuOptionChoiceModel {
   final String id;
   final String nameAr;
+  final String nameEn;
   final int deltaPiasters;
+  final int sortOrder;
+  final bool isAvailable;
 
   const MenuOptionChoiceModel({
     required this.id,
     required this.nameAr,
+    this.nameEn = '',
     required this.deltaPiasters,
+    this.sortOrder = 0,
+    this.isAvailable = true,
   });
 
   factory MenuOptionChoiceModel.fromJson(Map<String, dynamic> j) =>
       MenuOptionChoiceModel(
         id: (j['id'] ?? '').toString(),
         nameAr: (j['nameAr'] ?? '').toString(),
+        nameEn: (j['nameEn'] ?? '').toString(),
         deltaPiasters: ((j['deltaPiasters'] ?? 0) as num).toInt(),
+        sortOrder: ((j['sortOrder'] ?? 0) as num).toInt(),
+        isAvailable: j['isAvailable'] != false,
       );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'nameAr': nameAr,
+        if (nameEn.isNotEmpty) 'nameEn': nameEn,
+        'deltaPiasters': deltaPiasters,
+        'sortOrder': sortOrder,
+        'isAvailable': isAvailable,
+      };
 }
 
 class MenuOptionGroupModel {
   final String id;
   final String titleAr;
+  final String titleEn;
   final bool isRadio;
   final bool isRequired;
+  final int minSelect;
+  final int maxSelect;
+  final int sortOrder;
   final String badgeAr;
   final List<MenuOptionChoiceModel> choices;
 
   const MenuOptionGroupModel({
     required this.id,
     required this.titleAr,
+    this.titleEn = '',
     required this.isRadio,
     required this.isRequired,
+    this.minSelect = 0,
+    this.maxSelect = 1,
+    this.sortOrder = 0,
     required this.badgeAr,
     required this.choices,
   });
 
   factory MenuOptionGroupModel.fromJson(Map<String, dynamic> j) {
     final rawChoices = j['choices'];
+    final choices = rawChoices is List
+        ? rawChoices
+            .map((c) => MenuOptionChoiceModel.fromJson(
+                  Map<String, dynamic>.from(c as Map),
+                ))
+            .toList()
+        : const <MenuOptionChoiceModel>[];
+    final isReq = j['isRequired'] == true;
+    final isRad = j['isRadio'] == true;
+    final minSel = ((j['minSelect'] ?? (isReq ? 1 : 0)) as num).toInt();
+    final maxSel = ((j['maxSelect'] ?? (isRad ? 1 : (choices.isEmpty ? 1 : choices.length))) as num).toInt();
     return MenuOptionGroupModel(
       id: (j['id'] ?? '').toString(),
       titleAr: (j['titleAr'] ?? '').toString(),
-      isRadio: j['isRadio'] == true,
-      isRequired: j['isRequired'] == true,
+      titleEn: (j['titleEn'] ?? '').toString(),
+      isRadio: isRad || (isReq && maxSel == 1),
+      isRequired: isReq || minSel > 0,
+      minSelect: minSel,
+      maxSelect: maxSel < 1 ? 1 : maxSel,
+      sortOrder: ((j['sortOrder'] ?? 0) as num).toInt(),
       badgeAr: (j['badgeAr'] ?? '').toString(),
-      choices: rawChoices is List
-          ? rawChoices
-              .map((c) => MenuOptionChoiceModel.fromJson(
-                    Map<String, dynamic>.from(c as Map),
-                  ))
-              .toList()
-          : const <MenuOptionChoiceModel>[],
+      choices: choices,
     );
   }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'titleAr': titleAr,
+        if (titleEn.isNotEmpty) 'titleEn': titleEn,
+        'isRadio': isRadio,
+        'isRequired': isRequired,
+        'minSelect': minSelect,
+        'maxSelect': maxSelect,
+        'sortOrder': sortOrder,
+        'badgeAr': badgeAr,
+        'choices': choices.map((c) => c.toJson()).toList(),
+      };
 }
 
 class MenuItemModel {
@@ -372,10 +472,12 @@ class MenuItemModel {
   final String nameEn;
   final String descriptionAr;
   final String descriptionEn;
+  final String ingredientsAr;
   final int basePricePiasters;
   final int effectivePricePiasters;
   final int? pendingPricePiasters;
   final String priceStatus;
+  final bool isActive;
   final bool isAvailable;
   final int calories;
   final int prepMinutes;
@@ -384,6 +486,7 @@ class MenuItemModel {
   final String imageUrl;
   final bool forYou;
   final String? branchOnlyId;
+  final int sortOrder;
   final List<MenuOptionGroupModel> options;
 
   const MenuItemModel({
@@ -393,10 +496,12 @@ class MenuItemModel {
     required this.nameEn,
     required this.descriptionAr,
     required this.descriptionEn,
+    this.ingredientsAr = '',
     required this.basePricePiasters,
     required this.effectivePricePiasters,
     this.pendingPricePiasters,
     required this.priceStatus,
+    this.isActive = true,
     required this.isAvailable,
     required this.calories,
     required this.prepMinutes,
@@ -405,6 +510,7 @@ class MenuItemModel {
     required this.imageUrl,
     required this.forYou,
     this.branchOnlyId,
+    this.sortOrder = 0,
     required this.options,
   });
 
@@ -417,18 +523,21 @@ class MenuItemModel {
       nameEn: (j['nameEn'] ?? '').toString(),
       descriptionAr: (j['descriptionAr'] ?? '').toString(),
       descriptionEn: (j['descriptionEn'] ?? '').toString(),
+      ingredientsAr: (j['ingredientsAr'] ?? '').toString(),
       basePricePiasters: ((j['basePricePiasters'] ?? 0) as num).toInt(),
       effectivePricePiasters: ((j['effectivePricePiasters'] ?? j['basePricePiasters'] ?? 0) as num).toInt(),
       pendingPricePiasters: (j['pendingPricePiasters'] as num?)?.toInt(),
       priceStatus: (j['priceStatus'] ?? 'none').toString(),
+      isActive: j['isActive'] != false,
       isAvailable: j['isAvailable'] != false,
-      calories: ((j['calories'] ?? 350) as num).toInt(),
+      calories: ((j['calories'] ?? 0) as num).toInt(),
       prepMinutes: ((j['prepMinutes'] ?? 12) as num).toInt(),
       rating: ((j['rating'] ?? 4.8) as num).toDouble(),
-      reviewsLabel: (j['reviewsLabel'] ?? '1.0k').toString(),
+      reviewsLabel: (j['reviewsLabel'] ?? '').toString(),
       imageUrl: (j['imageUrl'] ?? '').toString(),
       forYou: j['forYou'] == true,
       branchOnlyId: j['branchOnlyId']?.toString(),
+      sortOrder: ((j['sortOrder'] ?? 0) as num).toInt(),
       options: rawOpts is List
           ? rawOpts
               .map((o) => MenuOptionGroupModel.fromJson(
@@ -561,7 +670,10 @@ class OrderLineModel {
   final String id;
   final String itemId;
   final String nameAr;
+  final String imageUrlSnapshot;
+  final String itemNote;
   final String modsSummaryAr;
+  final String optionsSnapshotJson;
   final int unitPricePiasters;
   final int qty;
   final int lineTotalPiasters;
@@ -570,7 +682,10 @@ class OrderLineModel {
     required this.id,
     required this.itemId,
     required this.nameAr,
+    this.imageUrlSnapshot = '',
+    this.itemNote = '',
     required this.modsSummaryAr,
+    this.optionsSnapshotJson = '[]',
     required this.unitPricePiasters,
     required this.qty,
     required this.lineTotalPiasters,
@@ -580,7 +695,10 @@ class OrderLineModel {
         id: (j['id'] ?? '').toString(),
         itemId: (j['item_id'] ?? j['itemId'] ?? '').toString(),
         nameAr: (j['name_ar'] ?? j['nameAr'] ?? '').toString(),
+        imageUrlSnapshot: (j['image_url_snapshot'] ?? j['imageUrlSnapshot'] ?? '').toString(),
+        itemNote: (j['item_note'] ?? j['itemNote'] ?? '').toString(),
         modsSummaryAr: (j['mods_summary_ar'] ?? j['modsSummaryAr'] ?? '').toString(),
+        optionsSnapshotJson: (j['options_snapshot_json'] ?? j['optionsSnapshotJson'] ?? '[]').toString(),
         unitPricePiasters: ((j['unit_price_piasters'] ?? j['unitPricePiasters'] ?? 0) as num).toInt(),
         qty: ((j['qty'] ?? 1) as num).toInt(),
         lineTotalPiasters: ((j['line_total_piasters'] ?? j['lineTotalPiasters'] ?? 0) as num).toInt(),
@@ -687,6 +805,7 @@ class OrderModel {
   final String deliveryLabel;
   final String deliveryStreet;
   final String deliveryArea;
+  final String deliveryLandmark;
   final double? deliveryLat;
   final double? deliveryLng;
   final OrderStatus status;
@@ -705,6 +824,13 @@ class OrderModel {
   final bool isOverdue;
   final int createdAt;
   final int? deliveredAt;
+  final int? cancelledAt;
+  final String cancelReason;
+  final String failureReason;
+  final String failureNote;
+  final int? failedAt;
+  final int? returnedConfirmedAt;
+  final String? returnedConfirmedBy;
   final List<OrderLineModel> items;
   final List<OrderAuditEntryModel> auditLogs;
   final ThermalReceiptModel? receipt;
@@ -729,6 +855,7 @@ class OrderModel {
     required this.deliveryLabel,
     required this.deliveryStreet,
     required this.deliveryArea,
+    this.deliveryLandmark = '',
     this.deliveryLat,
     this.deliveryLng,
     required this.status,
@@ -747,6 +874,13 @@ class OrderModel {
     required this.isOverdue,
     required this.createdAt,
     this.deliveredAt,
+    this.cancelledAt,
+    this.cancelReason = '',
+    this.failureReason = '',
+    this.failureNote = '',
+    this.failedAt,
+    this.returnedConfirmedAt,
+    this.returnedConfirmedBy,
     required this.items,
     required this.auditLogs,
     this.receipt,
@@ -778,6 +912,7 @@ class OrderModel {
       deliveryLabel: (j['delivery_label'] ?? '').toString(),
       deliveryStreet: (j['delivery_street'] ?? '').toString(),
       deliveryArea: (j['delivery_area'] ?? '').toString(),
+      deliveryLandmark: (j['delivery_landmark'] ?? '').toString(),
       deliveryLat: (j['delivery_lat'] as num?)?.toDouble(),
       deliveryLng: (j['delivery_lng'] as num?)?.toDouble(),
       status: OrderStatus.fromWire((j['status'] ?? 'pending_acceptance').toString()),
@@ -796,6 +931,13 @@ class OrderModel {
       isOverdue: j['isOverdue'] == true,
       createdAt: ((j['created_at'] ?? 0) as num).toInt(),
       deliveredAt: (j['delivered_at'] as num?)?.toInt(),
+      cancelledAt: (j['cancelled_at'] as num?)?.toInt(),
+      cancelReason: (j['cancel_reason'] ?? '').toString(),
+      failureReason: (j['failure_reason'] ?? '').toString(),
+      failureNote: (j['failure_note'] ?? '').toString(),
+      failedAt: (j['failed_at'] as num?)?.toInt(),
+      returnedConfirmedAt: (j['returned_confirmed_at'] as num?)?.toInt(),
+      returnedConfirmedBy: j['returned_confirmed_by']?.toString(),
       items: rawItems is List
           ? rawItems
               .map((i) => OrderLineModel.fromJson(
@@ -842,6 +984,89 @@ class AppNotificationModel {
         bodyAr: (j['body_ar'] ?? '').toString(),
         isRead: j['is_read'] == 1 || j['isRead'] == true,
         createdAt: ((j['created_at'] ?? 0) as num).toInt(),
+      );
+}
+
+class RealtimeEventModel {
+  final int seq;
+  final String eventType;
+  final String? orderId;
+  final String? branchId;
+  final String titleAr;
+  final String bodyAr;
+  final String soundKey;
+  final int createdAt;
+
+  const RealtimeEventModel({
+    required this.seq,
+    required this.eventType,
+    this.orderId,
+    this.branchId,
+    required this.titleAr,
+    required this.bodyAr,
+    required this.soundKey,
+    required this.createdAt,
+  });
+
+  factory RealtimeEventModel.fromJson(Map<String, dynamic> j) =>
+      RealtimeEventModel(
+        seq: ((j['seq'] ?? 0) as num).toInt(),
+        eventType: (j['eventType'] ?? '').toString(),
+        orderId: j['orderId']?.toString(),
+        branchId: j['branchId']?.toString(),
+        titleAr: (j['titleAr'] ?? '').toString(),
+        bodyAr: (j['bodyAr'] ?? '').toString(),
+        soundKey: (j['soundKey'] ?? 'order_update').toString(),
+        createdAt: ((j['createdAt'] ?? 0) as num).toInt(),
+      );
+}
+
+class RealtimeFeedModel {
+  final int latestSeq;
+  final List<RealtimeEventModel> events;
+
+  const RealtimeFeedModel({
+    required this.latestSeq,
+    required this.events,
+  });
+
+  factory RealtimeFeedModel.fromJson(Map<String, dynamic> j) {
+    final raw = j['events'];
+    return RealtimeFeedModel(
+      latestSeq: ((j['latestSeq'] ?? 0) as num).toInt(),
+      events: raw is List
+          ? raw
+              .map((e) => RealtimeEventModel.fromJson(
+                    Map<String, dynamic>.from(e as Map),
+                  ))
+              .toList()
+          : const <RealtimeEventModel>[],
+    );
+  }
+}
+
+class UploadedMediaModel {
+  final String assetId;
+  final String imageUrl;
+  final String relativePath;
+  final String detectedMime;
+  final int sizeBytes;
+
+  const UploadedMediaModel({
+    required this.assetId,
+    required this.imageUrl,
+    required this.relativePath,
+    required this.detectedMime,
+    required this.sizeBytes,
+  });
+
+  factory UploadedMediaModel.fromJson(Map<String, dynamic> j) =>
+      UploadedMediaModel(
+        assetId: (j['assetId'] ?? '').toString(),
+        imageUrl: (j['imageUrl'] ?? '').toString(),
+        relativePath: (j['relativePath'] ?? '').toString(),
+        detectedMime: (j['detectedMime'] ?? 'image/webp').toString(),
+        sizeBytes: ((j['sizeBytes'] ?? 0) as num).toInt(),
       );
 }
 
@@ -910,30 +1135,50 @@ class CourierCashSummaryModel {
 
 class OwnerDashboardModel {
   final int totalOrders;
+  final int todayOrders;
+  final int dailyCapacityTarget;
+  final int activeBranchesCount;
+  final int totalBranchesCount;
+  final double? avgAcceptMinutes;
   final int grossSalesPiasters;
   final int deliveredSalesPiasters;
+  final int todayDeliveredSalesPiasters;
   final int pendingCount;
   final int preparingCount;
   final int readyCount;
   final int outForDeliveryCount;
   final int deliveredCount;
+  final int cancelledCount;
+  final int returningCount;
+  final int returnedCount;
   final List<BranchModel> branches;
   final List<OrderModel> overdueOrders;
+  final List<Map<String, dynamic>> failedAndReturnedOrders;
   final List<Map<String, dynamic>> pendingPriceOverrides;
   final List<Map<String, dynamic>> recentAudits;
   final List<CourierSettlementModel> recentSettlements;
 
   const OwnerDashboardModel({
     required this.totalOrders,
+    this.todayOrders = 0,
+    this.dailyCapacityTarget = 0,
+    this.activeBranchesCount = 0,
+    this.totalBranchesCount = 0,
+    this.avgAcceptMinutes,
     required this.grossSalesPiasters,
     required this.deliveredSalesPiasters,
+    this.todayDeliveredSalesPiasters = 0,
     required this.pendingCount,
     required this.preparingCount,
     required this.readyCount,
     required this.outForDeliveryCount,
     required this.deliveredCount,
+    this.cancelledCount = 0,
+    this.returningCount = 0,
+    this.returnedCount = 0,
     required this.branches,
     required this.overdueOrders,
+    this.failedAndReturnedOrders = const <Map<String, dynamic>>[],
     required this.pendingPriceOverrides,
     required this.recentAudits,
     required this.recentSettlements,
@@ -943,19 +1188,29 @@ class OwnerDashboardModel {
     final kpis = Map<String, dynamic>.from((j['kpis'] as Map?) ?? const {});
     final rawBranches = j['branches'];
     final rawOverdue = j['overdueOrders'];
+    final rawFailed = j['failedAndReturnedOrders'];
     final rawOverrides = j['pendingPriceOverrides'];
     final rawAudits = j['recentAudits'];
     final rawSettle = j['recentSettlements'];
 
     return OwnerDashboardModel(
       totalOrders: ((kpis['total_orders'] ?? 0) as num).toInt(),
+      todayOrders: ((kpis['today_orders'] ?? 0) as num).toInt(),
+      dailyCapacityTarget: ((kpis['daily_capacity_target'] ?? 0) as num).toInt(),
+      activeBranchesCount: ((kpis['active_branches_count'] ?? 0) as num).toInt(),
+      totalBranchesCount: ((kpis['total_branches_count'] ?? 0) as num).toInt(),
+      avgAcceptMinutes: (kpis['avg_accept_minutes'] as num?)?.toDouble(),
       grossSalesPiasters: ((kpis['gross_sales_piasters'] ?? 0) as num).toInt(),
       deliveredSalesPiasters: ((kpis['delivered_sales_piasters'] ?? 0) as num).toInt(),
+      todayDeliveredSalesPiasters: ((kpis['today_delivered_sales_piasters'] ?? 0) as num).toInt(),
       pendingCount: ((kpis['pending_count'] ?? 0) as num).toInt(),
       preparingCount: ((kpis['preparing_count'] ?? 0) as num).toInt(),
       readyCount: ((kpis['ready_count'] ?? 0) as num).toInt(),
       outForDeliveryCount: ((kpis['out_for_delivery_count'] ?? 0) as num).toInt(),
       deliveredCount: ((kpis['delivered_count'] ?? 0) as num).toInt(),
+      cancelledCount: ((kpis['cancelled_count'] ?? 0) as num).toInt(),
+      returningCount: ((kpis['returning_count'] ?? 0) as num).toInt(),
+      returnedCount: ((kpis['returned_count'] ?? 0) as num).toInt(),
       branches: rawBranches is List
           ? rawBranches
               .map((b) => BranchModel.fromJson(Map<String, dynamic>.from(b as Map)))
@@ -966,6 +1221,11 @@ class OwnerDashboardModel {
               .map((o) => OrderModel.fromJson(Map<String, dynamic>.from(o as Map)))
               .toList()
           : const <OrderModel>[],
+      failedAndReturnedOrders: rawFailed is List
+          ? rawFailed
+              .map((f) => Map<String, dynamic>.from(f as Map))
+              .toList()
+          : const <Map<String, dynamic>>[],
       pendingPriceOverrides: rawOverrides is List
           ? rawOverrides
               .map((p) => Map<String, dynamic>.from(p as Map))

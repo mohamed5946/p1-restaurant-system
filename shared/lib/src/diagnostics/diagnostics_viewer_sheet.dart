@@ -1,28 +1,36 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../contracts/gateways.dart';
 import '../formatting/p1_formatters.dart';
+import '../ui/qadora_brand.dart';
 import 'diagnostics_logger.dart';
 
+/// Categorized Diagnostics Viewer with optional live server health summary
+/// (displays connection status, branches count, and latency ONLY — NEVER displays or edits the server URL).
 class DiagnosticsViewerScreen extends StatefulWidget {
   final DiagnosticsLogger logger;
   final String appTitleAr;
+  final AuthGateway? authGateway;
 
   const DiagnosticsViewerScreen({
     super.key,
     required this.logger,
     required this.appTitleAr,
+    this.authGateway,
   });
 
   static Future<void> open(
     BuildContext context, {
     required DiagnosticsLogger logger,
     required String appTitleAr,
+    AuthGateway? authGateway,
   }) {
     return Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => DiagnosticsViewerScreen(
           logger: logger,
           appTitleAr: appTitleAr,
+          authGateway: authGateway,
         ),
       ),
     );
@@ -35,15 +43,37 @@ class DiagnosticsViewerScreen extends StatefulWidget {
 class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
   DiagCategory? _selectedCategory;
   bool _errorsOnly = false;
+  bool _checkingHealth = false;
+  ServerHealthStatus? _healthStatus;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.authGateway != null) {
+      _runHealthCheck();
+    }
+  }
+
+  Future<void> _runHealthCheck() async {
+    final gw = widget.authGateway;
+    if (gw == null || _checkingHealth) return;
+    setState(() => _checkingHealth = true);
+    final res = await gw.checkServerHealth();
+    if (!mounted) return;
+    setState(() {
+      _healthStatus = res;
+      _checkingHealth = false;
+    });
+  }
 
   Color _levelColor(DiagLevel level) {
     switch (level) {
       case DiagLevel.info:
-        return const Color(0xFF4F8C12);
+        return QadoraPalette.royalPurple;
       case DiagLevel.warn:
-        return const Color(0xFFD97706);
+        return QadoraPalette.amber;
       case DiagLevel.error:
-        return const Color(0xFFE5484D);
+        return QadoraPalette.crimson;
     }
   }
 
@@ -75,11 +105,13 @@ class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
             return true;
           }).toList();
 
+          final h = _healthStatus;
+
           return Scaffold(
-            backgroundColor: const Color(0xFFF6F7F9),
+            backgroundColor: QadoraPalette.surfaceBg,
             appBar: AppBar(
-              backgroundColor: Colors.white,
-              surfaceTintColor: Colors.white,
+              backgroundColor: QadoraPalette.royalPurple,
+              foregroundColor: Colors.white,
               title: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -88,12 +120,27 @@ class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
                     style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                   ),
                   Text(
-                    '${widget.appTitleAr} · بدون أي توكنات أو أسرار',
-                    style: const TextStyle(fontSize: 11.5, color: Color(0xFF687066)),
+                    '${widget.appTitleAr} · بدون أي أسرار أو أكواد أو روابط',
+                    style: const TextStyle(fontSize: 11.5, color: Color(0xFFE6DAF5)),
                   ),
                 ],
               ),
               actions: [
+                if (widget.authGateway != null)
+                  IconButton(
+                    tooltip: 'فحص الاتصال',
+                    onPressed: _checkingHealth ? null : _runHealthCheck,
+                    icon: _checkingHealth
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: QadoraPalette.gold,
+                            ),
+                          )
+                        : const Icon(Icons.network_check_rounded),
+                  ),
                 IconButton(
                   tooltip: 'نسخ التقرير',
                   onPressed: filtered.isEmpty
@@ -122,6 +169,58 @@ class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
             ),
             body: Column(
               children: [
+                // Simple Connection Health Banner (Zero URL display, Zero edit controls!)
+                if (widget.authGateway != null)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                    decoration: BoxDecoration(
+                      color: h == null
+                          ? Colors.white
+                          : (h.ok ? QadoraPalette.emeraldWash : QadoraPalette.crimsonWash),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: h == null
+                            ? QadoraPalette.cardBorder
+                            : (h.ok ? QadoraPalette.emerald : QadoraPalette.crimson),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          h == null
+                              ? Icons.sync_rounded
+                              : (h.ok ? Icons.check_circle_rounded : Icons.cloud_off_rounded),
+                          color: h == null
+                              ? QadoraPalette.royalPurple
+                              : (h.ok ? QadoraPalette.emerald : QadoraPalette.crimson),
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            h == null
+                                ? 'جارٍ فحص حالة الاتصال السحابي...'
+                                : h.ok
+                                    ? P1Formatters.toWesternDigits(
+                                        'الاتصال السحابي سليم · الفروع المسجلة: ${h.branchesCount} · الاستجابة: ${h.latencyMs} مللي ثانية',
+                                      )
+                                    : P1Formatters.toWesternDigits(
+                                        'غير متصل حاليًا · ${h.errorAr ?? "تحقق من الإنترنت"}',
+                                      ),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: h == null
+                                  ? QadoraPalette.bodyInk
+                                  : (h.ok ? QadoraPalette.emerald : QadoraPalette.crimson),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 Container(
                   color: Colors.white,
                   padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
@@ -131,7 +230,11 @@ class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
                       children: [
                         FilterChip(
                           selected: _errorsOnly,
-                          label: Text('الأخطاء فقط (${widget.logger.errorCount})'),
+                          label: Text(
+                            P1Formatters.toWesternDigits(
+                              'الأخطاء فقط (${widget.logger.errorCount})',
+                            ),
+                          ),
                           onSelected: (val) => setState(() => _errorsOnly = val),
                         ),
                         const SizedBox(width: 8),
@@ -169,7 +272,7 @@ class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
                                 const Icon(
                                   Icons.fact_check_outlined,
                                   size: 48,
-                                  color: Color(0xFF98A096),
+                                  color: QadoraPalette.mutedInk,
                                 ),
                                 const SizedBox(height: 12),
                                 const Text(
@@ -187,8 +290,8 @@ class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
                                       _errorsOnly = false;
                                     }),
                                     style: FilledButton.styleFrom(
-                                      backgroundColor: const Color(0xFF9BE03F),
-                                      foregroundColor: const Color(0xFF172706),
+                                      backgroundColor: QadoraPalette.gold,
+                                      foregroundColor: QadoraPalette.goldInk,
                                     ),
                                     child: const Text(
                                       'إظهار كل السجلات',
@@ -245,7 +348,7 @@ class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
                                         ),
                                         style: const TextStyle(
                                           fontSize: 11,
-                                          color: Color(0xFF687066),
+                                          color: QadoraPalette.mutedInk,
                                         ),
                                       ),
                                     ],
@@ -263,7 +366,7 @@ class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
                                     entry.details,
                                     style: const TextStyle(
                                       fontSize: 12.5,
-                                      color: Color(0xFF424A40),
+                                      color: QadoraPalette.bodyInk,
                                       height: 1.4,
                                     ),
                                   ),

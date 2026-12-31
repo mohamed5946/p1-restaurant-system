@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import '../diagnostics/diagnostics_logger.dart';
 import 'server_config_controller.dart';
 
@@ -15,6 +16,8 @@ class ApiException implements Exception {
     required this.messageAr,
   });
 
+  bool get requiresOtpVerification => code == 'OTP_VERIFICATION_REQUIRED';
+
   @override
   String toString() => messageAr;
 }
@@ -22,10 +25,12 @@ class ApiException implements Exception {
 class RawHttpResponse {
   final int statusCode;
   final String bodyText;
+  final Map<String, String> headers;
 
   const RawHttpResponse({
     required this.statusCode,
     required this.bodyText,
+    this.headers = const <String, String>{},
   });
 }
 
@@ -37,6 +42,7 @@ abstract class ApiTransport {
     required Uri uri,
     required Map<String, String> headers,
     String? bodyText,
+    Uint8List? bodyBytes,
     Duration timeout = const Duration(seconds: 8),
   });
 }
@@ -55,21 +61,42 @@ class DartIoApiTransport implements ApiTransport {
     required Uri uri,
     required Map<String, String> headers,
     String? bodyText,
+    Uint8List? bodyBytes,
     Duration timeout = const Duration(seconds: 8),
   }) async {
     final request = await _client.openUrl(method, uri).timeout(timeout);
     headers.forEach((k, v) {
       request.headers.set(k, v);
     });
-    if (bodyText != null && bodyText.isNotEmpty) {
+    if (bodyBytes != null && bodyBytes.isNotEmpty) {
+      request.contentLength = bodyBytes.length;
+      request.add(bodyBytes);
+    } else if (bodyText != null && bodyText.isNotEmpty) {
       final bytes = utf8.encode(bodyText);
       request.contentLength = bytes.length;
       request.add(bytes);
     }
     final response = await request.close().timeout(timeout);
+    final respHeaders = <String, String>{};
+    response.headers.forEach((name, values) {
+      if (values.isNotEmpty) {
+        respHeaders[name.toLowerCase()] = values.first;
+      }
+    });
     final body = await utf8.decoder.bind(response).join().timeout(timeout);
-    return RawHttpResponse(statusCode: response.statusCode, bodyText: body);
+    return RawHttpResponse(
+      statusCode: response.statusCode,
+      bodyText: body,
+      headers: respHeaders,
+    );
   }
+}
+
+class _CachedEtagEntry {
+  final String etag;
+  final Map<String, dynamic> decoded;
+
+  const _CachedEtagEntry({required this.etag, required this.decoded});
 }
 
 class P1HttpClient {
@@ -77,6 +104,7 @@ class P1HttpClient {
   final DiagnosticsLogger logger;
   final ApiTransport transport;
   final String clientAppName;
+  final Map<String, _CachedEtagEntry> _etagCache = <String, _CachedEtagEntry>{};
 
   P1HttpClient({
     required this.config,
@@ -89,8 +117,11 @@ class P1HttpClient {
     required String method,
     required String path,
     Map<String, dynamic>? body,
+    Uint8List? rawBytes,
+    String? contentTypeOverride,
     Map<String, String>? extraHeaders,
     bool authenticated = true,
+    bool useEtagCache = false,
     DiagCategory category = DiagCategory.network,
     Duration timeout = const Duration(seconds: 8),
   }) async {
@@ -99,12 +130,20 @@ class P1HttpClient {
     final uri = Uri.parse('$base$cleanPath');
     final sw = Stopwatch()..start();
 
+    final cached = (method.toUpperCase() == 'GET' && useEtagCache)
+        ? _etagCache[cleanPath]
+        : null;
+
     final headers = <String, String>{
       'Accept': 'application/json',
       'X-Client-App': clientAppName,
-      if (body != null) 'Content-Type': 'application/json; charset=utf-8',
+      if (contentTypeOverride != null)
+        'Content-Type': contentTypeOverride
+      else if (body != null)
+        'Content-Type': 'application/json; charset=utf-8',
       if (authenticated && config.authToken != null && config.authToken!.isNotEmpty)
         'Authorization': 'Bearer ${config.authToken}',
+      if (cached != null) 'If-None-Match': cached.etag,
       ...?extraHeaders,
     };
 
@@ -114,9 +153,14 @@ class P1HttpClient {
         uri: uri,
         headers: headers,
         bodyText: body != null ? jsonEncode(body) : null,
+        bodyBytes: rawBytes,
         timeout: timeout,
       );
       sw.stop();
+
+      if (raw.statusCode == 304 && cached != null) {
+        return Map<String, dynamic>.from(cached.decoded);
+      }
 
       Map<String, dynamic> decoded = <String, dynamic>{};
       if (raw.bodyText.trim().isNotEmpty) {
@@ -127,6 +171,10 @@ class P1HttpClient {
       }
 
       if (raw.statusCode >= 200 && raw.statusCode < 300) {
+        final etag = raw.headers['etag'];
+        if (useEtagCache && method.toUpperCase() == 'GET' && etag != null && etag.isNotEmpty) {
+          _etagCache[cleanPath] = _CachedEtagEntry(etag: etag, decoded: decoded);
+        }
         logger.info(
           category,
           '$method $cleanPath (${raw.statusCode})',
@@ -157,11 +205,11 @@ class P1HttpClient {
     } on TimeoutException {
       sw.stop();
       const msg =
-          'انتهت مهلة الاتصال بالسيرفر — تأكد من الإنترنت أو راجع رابط السيرفر من الإعدادات';
+          'انتهت مهلة الاتصال بالخادم — تحقق من جودة الإنترنت وحاول مرة أخرى';
       logger.error(
         category,
         'انتهاء مهلة $method $cleanPath',
-        'استغرق ${sw.elapsedMilliseconds} مللي ثانية على العنوان $base',
+        'استغرق ${sw.elapsedMilliseconds} مللي ثانية قبل انتهاء المهلة',
       );
       throw const ApiException(
         statusCode: 408,
@@ -171,11 +219,11 @@ class P1HttpClient {
     } on SocketException catch (e) {
       sw.stop();
       const msg =
-          'تعذر الوصول للسيرفر السحابي — تأكد من ضبط رابط Cloudflare Worker الصحيح من زر إعدادات السيرفر';
+          'تعذر الوصول للخدمة السحابية — تحقق من اتصال الإنترنت وحاول مرة أخرى';
       logger.error(
         category,
         'فشل اتصال الشبكة $method $cleanPath',
-        'العنوان: $base | التفاصيل: ${e.message}',
+        'تعذر فتح اتصال الشبكة (${e.osError?.errorCode ?? "offline"})',
       );
       throw const ApiException(
         statusCode: 503,
@@ -186,19 +234,19 @@ class P1HttpClient {
       logger.error(
         category,
         'استجابة غير صالحة $method $cleanPath',
-        'فشل فك JSON: ${e.message}',
+        'فشل قراءة صيغة الاستجابة: ${e.message}',
       );
       throw const ApiException(
         statusCode: 502,
         code: 'INVALID_JSON',
-        messageAr: 'استجابة غير متوقعة من السيرفر — تأكد من صحة رابط الـ Worker',
+        messageAr: 'استجابة غير متوقعة من الخدمة السحابية — حاول مرة أخرى',
       );
     } catch (e) {
       logger.error(category, 'خطأ غير متوقع $method $cleanPath', '$e');
       throw ApiException(
         statusCode: 500,
         code: 'UNEXPECTED_CLIENT_ERROR',
-        messageAr: 'تعذر إتمام الاتصال: $e',
+        messageAr: 'تعذر إتمام العملية: $e',
       );
     }
   }

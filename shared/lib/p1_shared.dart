@@ -14,4 +14,4 @@ export 'src/ui/floating_pill_nav.dart';
 export 'src/ui/guided_empty_state.dart';
 export 'src/ui/identity_verification_card.dart';
 export 'src/ui/p1_animated_toggle.dart';
-export 'src/ui/server_connection_sheet.dart';
+export 'src/ui/qadora_brand.dart';

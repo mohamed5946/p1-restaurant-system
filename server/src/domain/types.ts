@@ -6,7 +6,9 @@ export type OrderStatus =
   | 'ready'
   | 'out_for_delivery'
   | 'delivered'
-  | 'cancelled';
+  | 'cancelled'
+  | 'returning_to_branch'
+  | 'returned_to_branch';
 
 export interface AuthTokenClaims {
   readonly sub: string;
@@ -27,6 +29,7 @@ export interface UserRecord {
   readonly lat: number | null;
   readonly lng: number | null;
   readonly verifiedIdentity: boolean;
+  readonly verifiedUntil: number;
   readonly createdAt: number;
 }
 
@@ -51,7 +54,10 @@ export interface BranchRecord {
 export interface MenuOptionChoice {
   readonly id: string;
   readonly nameAr: string;
+  readonly nameEn?: string;
   readonly deltaPiasters: number;
+  readonly sortOrder?: number;
+  readonly isAvailable?: boolean;
 }
 
 export interface MenuOptionGroup {
@@ -60,6 +66,9 @@ export interface MenuOptionGroup {
   readonly titleEn?: string;
   readonly isRadio: boolean;
   readonly isRequired: boolean;
+  readonly minSelect: number;
+  readonly maxSelect: number;
+  readonly sortOrder: number;
   readonly badgeAr: string;
   readonly choices: readonly MenuOptionChoice[];
 }
@@ -71,10 +80,12 @@ export interface MenuItemView {
   readonly nameEn: string;
   readonly descriptionAr: string;
   readonly descriptionEn: string;
+  readonly ingredientsAr: string;
   readonly basePricePiasters: number;
   readonly effectivePricePiasters: number;
   readonly pendingPricePiasters: number | null;
   readonly priceStatus: 'none' | 'pending' | 'approved' | 'rejected';
+  readonly isActive: boolean;
   readonly isAvailable: boolean;
   readonly calories: number;
   readonly prepMinutes: number;
@@ -83,6 +94,7 @@ export interface MenuItemView {
   readonly imageUrl: string;
   readonly forYou: boolean;
   readonly branchOnlyId: string | null;
+  readonly sortOrder: number;
   readonly options: readonly MenuOptionGroup[];
 }
 
@@ -110,11 +122,14 @@ export interface RequestedOrderItem {
   readonly itemId: string;
   readonly qty: number;
   readonly selectedOptions: readonly string[];
+  readonly itemNote?: string;
 }
 
 export interface PricedOrderLine {
   readonly itemId: string;
   readonly nameAr: string;
+  readonly imageUrlSnapshot: string;
+  readonly itemNote: string;
   readonly modsSummaryAr: string;
   readonly optionsSnapshotJson: string;
   readonly unitPricePiasters: number;

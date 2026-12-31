@@ -63,9 +63,8 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
       builder: (context, _) {
         final jobs = spooler.jobs;
         return ListView(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 110),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 115),
           children: [
-            // 1. Branch Operational Controls (Open/Close Toggle & Max Capacity)
             if (branch != null)
               Container(
                 padding: const EdgeInsets.all(16),
@@ -79,13 +78,19 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.storefront_rounded, color: RestaurantBrand.olive),
+                        const Icon(
+                          Icons.storefront_rounded,
+                          color: RestaurantBrand.royalPurple,
+                        ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             branch.nameAr,
                             softWrap: true,
-                            style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+                            style: const TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
                         ),
                       ],
@@ -99,11 +104,17 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                             children: [
                               Text(
                                 'استقبال الطلبات في الفرع',
-                                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 13.5,
+                                ),
                               ),
                               Text(
                                 'عند الإيقاف يوجّه السيرفر الطلبات تلقائيًا للفرع المؤهل التالي',
-                                style: TextStyle(fontSize: 11.5, color: RestaurantBrand.mutedInk),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: RestaurantBrand.mutedInk,
+                                ),
                               ),
                             ],
                           ),
@@ -129,7 +140,10 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                             children: [
                               const Text(
                                 'السعة القصوى للطلبات النشطة متزامنة',
-                                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 13.5,
+                                ),
                               ),
                               Text(
                                 P1Formatters.toWesternDigits(
@@ -145,8 +159,11 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                         ),
                         IconButton(
                           onPressed: () {
-                            final cur = _capacityDraft ?? branch.maxActiveOrders;
-                            if (cur > 1) setState(() => _capacityDraft = cur - 1);
+                            final cur =
+                                _capacityDraft ?? branch.maxActiveOrders;
+                            if (cur > 1) {
+                              setState(() => _capacityDraft = cur - 1);
+                            }
                           },
                           icon: const Icon(Icons.remove_circle_outline_rounded),
                         ),
@@ -154,16 +171,21 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                           P1Formatters.toWesternDigits(
                             '${_capacityDraft ?? branch.maxActiveOrders}',
                           ),
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                          ),
                         ),
                         IconButton(
                           onPressed: () {
-                            final cur = _capacityDraft ?? branch.maxActiveOrders;
+                            final cur =
+                                _capacityDraft ?? branch.maxActiveOrders;
                             setState(() => _capacityDraft = cur + 1);
                           },
                           icon: const Icon(Icons.add_circle_outline_rounded),
                         ),
-                        if ((_capacityDraft ?? branch.maxActiveOrders) != branch.maxActiveOrders)
+                        if ((_capacityDraft ?? branch.maxActiveOrders) !=
+                            branch.maxActiveOrders)
                           FilledButton(
                             onPressed: vm.isSavingBranchSettings
                                 ? null
@@ -172,12 +194,12 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                                       maxActiveOrders: _capacityDraft,
                                     ),
                             style: FilledButton.styleFrom(
-                              backgroundColor: RestaurantBrand.lime,
-                              foregroundColor: RestaurantBrand.deepOlive,
+                              backgroundColor: RestaurantBrand.gold,
+                              foregroundColor: RestaurantBrand.goldInk,
                             ),
                             child: const Text(
                               'حفظ',
-                              style: TextStyle(fontWeight: FontWeight.w800),
+                              style: TextStyle(fontWeight: FontWeight.w900),
                             ),
                           ),
                       ],
@@ -187,7 +209,7 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
               ),
             const SizedBox(height: 12),
 
-            // 2. Thermal Printer ESC/POS Configuration Card
+            // Thermal Printer ESC/POS Configuration Card
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -200,12 +222,18 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                 children: [
                   const Row(
                     children: [
-                      Icon(Icons.print_rounded, color: RestaurantBrand.olive),
+                      Icon(
+                        Icons.print_rounded,
+                        color: RestaurantBrand.royalPurple,
+                      ),
                       SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'طابعة إيصالات المطبخ الحرارية (80mm ESC/POS)',
-                          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800),
+                          'طابعة بونات مطبخ قدورة الحرارية (80mm ESC/POS)',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w900,
+                          ),
                         ),
                       ),
                     ],
@@ -215,8 +243,11 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                     children: [
                       const Expanded(
                         child: Text(
-                          'طباعة الإيصال تلقائيًا فور ضغط «قبول الطلب»',
-                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                          'طباعة البون تلقائيًا فور ضغط «قبول الطلب»',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                       P1AnimatedToggle(
@@ -235,7 +266,9 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                           child: TextField(
                             controller: _ipCtrl,
                             keyboardType: TextInputType.url,
-                            inputFormatters: const [WesternDigitsTextInputFormatter()],
+                            inputFormatters: const [
+                              WesternDigitsTextInputFormatter(),
+                            ],
                             decoration: const InputDecoration(
                               labelText: 'Printer Static IP',
                               hintText: '192.168.1.200',
@@ -251,7 +284,9 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                           child: TextField(
                             controller: _portCtrl,
                             keyboardType: TextInputType.number,
-                            inputFormatters: const [WesternDigitsTextInputFormatter()],
+                            inputFormatters: const [
+                              WesternDigitsTextInputFormatter(),
+                            ],
                             decoration: const InputDecoration(
                               labelText: 'TCP Port',
                               hintText: '9100',
@@ -269,10 +304,16 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                           onPressed: vm.isSavingBranchSettings
                               ? null
                               : () async {
-                                  final messenger = ScaffoldMessenger.of(context);
+                                  final messenger =
+                                      ScaffoldMessenger.of(context);
                                   final ip = _ipCtrl.text.trim();
-                                  final port = int.tryParse(_portCtrl.text.trim()) ?? 9100;
-                                  await spooler.updateEndpoint(ip: ip, port: port);
+                                  final port =
+                                      int.tryParse(_portCtrl.text.trim()) ??
+                                          9100;
+                                  await spooler.updateEndpoint(
+                                    ip: ip,
+                                    port: port,
+                                  );
                                   if (branch != null) {
                                     await vm.updateBranchSettings(
                                       branchId: branch.id,
@@ -282,20 +323,22 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                                   }
                                   messenger.showSnackBar(
                                     const SnackBar(
-                                      content: Text('تم حفظ عنوان الطابعة الحرارية بنجاح'),
+                                      content: Text(
+                                        'تم حفظ عنوان الطابعة الحرارية بنجاح',
+                                      ),
                                     ),
                                   );
                                 },
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: RestaurantBrand.lime,
-                            foregroundColor: RestaurantBrand.deepOlive,
+                            backgroundColor: RestaurantBrand.gold,
+                            foregroundColor: RestaurantBrand.goldInk,
                             elevation: 0,
                             shape: const StadiumBorder(),
                           ),
                           icon: const Icon(Icons.save_rounded, size: 18),
                           label: const Text(
                             'حفظ عنوان الطابعة',
-                            style: TextStyle(fontWeight: FontWeight.w800),
+                            style: TextStyle(fontWeight: FontWeight.w900),
                           ),
                         ),
                       ),
@@ -305,8 +348,9 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                             ? null
                             : () async {
                                 final job = await spooler.runTestPrint(
-                                  branchNameAr: branch?.nameAr ?? 'جولدن جريل',
-                                  branchAddressAr: branch?.addressAr ?? 'القاهرة',
+                                  branchNameAr: branch?.nameAr ?? 'قدورة',
+                                  branchAddressAr:
+                                      branch?.addressAr ?? 'القاهرة',
                                 );
                                 if (!context.mounted) return;
                                 await ThermalReceiptPreviewDialog.show(
@@ -318,7 +362,7 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                               },
                         icon: const Icon(Icons.receipt_long_rounded, size: 18),
                         label: const Text(
-                          'إيصال تجريبي',
+                          'بون تجريبي',
                           style: TextStyle(fontWeight: FontWeight.w800),
                         ),
                       ),
@@ -329,13 +373,14 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
             ),
             const SizedBox(height: 12),
 
-            // 3. Hardware Requirements Card
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: RestaurantBrand.softLimeBg,
+                color: RestaurantBrand.softPurpleBg,
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: RestaurantBrand.forest.withValues(alpha: 0.3)),
+                border: Border.all(
+                  color: RestaurantBrand.royalPurple.withValues(alpha: 0.25),
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -351,7 +396,10 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('• ', style: TextStyle(fontWeight: FontWeight.w900)),
+                          const Text(
+                            '• ',
+                            style: TextStyle(fontWeight: FontWeight.w900),
+                          ),
                           Expanded(
                             child: Text(
                               line,
@@ -367,13 +415,17 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
             ),
             const SizedBox(height: 14),
 
-            // 4. Spooled Print Jobs Queue
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  P1Formatters.toWesternDigits('سجل الإيصالات المطبوعة (${jobs.length})'),
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                  P1Formatters.toWesternDigits(
+                    'سجل البونات المطبوعة (${jobs.length})',
+                  ),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
                 if (jobs.isNotEmpty)
                   TextButton(
@@ -388,10 +440,10 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                 icon: Icons.receipt_outlined,
                 titleAr: 'سجل الطباعة فارغ حاليًا',
                 subtitleAr:
-                    'كل طلب تقبله يولد إيصال 80mm تلقائيًا هنا مع إمكانية المعاينة وإعادة الطباعة.',
-                actionLabelAr: 'إنشاء إيصال تجريبي الآن',
+                    'كل طلب تقبله يولد بون 80mm تلقائيًا هنا مع إمكانية المعاينة وإعادة الطباعة.',
+                actionLabelAr: 'إنشاء بون تجريبي الآن',
                 onAction: () => spooler.runTestPrint(
-                  branchNameAr: branch?.nameAr ?? 'جولدن جريل',
+                  branchNameAr: branch?.nameAr ?? 'قدورة',
                   branchAddressAr: branch?.addressAr ?? 'القاهرة',
                 ),
               )
@@ -401,14 +453,20 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                 final failed = job.status == PrintJobStatus.failed;
                 final badgeColor = ok
                     ? RestaurantBrand.emerald
-                    : (failed ? RestaurantBrand.crimson : RestaurantBrand.amber);
+                    : (failed
+                        ? RestaurantBrand.crimson
+                        : RestaurantBrand.amber);
                 return Container(
                   margin: const EdgeInsets.only(bottom: 9),
                   padding: const EdgeInsets.all(13),
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: RestaurantBrand.cardBorder),
+                    border: Border.all(
+                      color: failed
+                          ? RestaurantBrand.crimson
+                          : RestaurantBrand.cardBorder,
+                    ),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -417,11 +475,17 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                         children: [
                           Text(
                             job.receipt.orderNumber,
-                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 14,
+                            ),
                           ),
                           const SizedBox(width: 8),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
                             decoration: BoxDecoration(
                               color: badgeColor.withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(99),
@@ -437,15 +501,27 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                           ),
                           const Spacer(),
                           Text(
-                            P1Formatters.formatArabicMonthDate(job.createdAtMs),
-                            style: const TextStyle(fontSize: 11, color: RestaurantBrand.mutedInk),
+                            P1Formatters.formatArabicMonthDate(
+                              job.createdAtMs,
+                            ),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: RestaurantBrand.mutedInk,
+                            ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 5),
                       Text(
                         job.statusMessageAr,
-                        style: const TextStyle(fontSize: 12, color: RestaurantBrand.mutedInk),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: failed
+                              ? RestaurantBrand.crimson
+                              : RestaurantBrand.mutedInk,
+                          fontWeight:
+                              failed ? FontWeight.w700 : FontWeight.w500,
+                        ),
                       ),
                       const SizedBox(height: 8),
                       Row(
@@ -458,11 +534,14 @@ class _PrinterSpoolTabState extends State<PrinterSpoolTab> {
                               orderId: job.orderId,
                               existingJobId: job.id,
                             ),
-                            icon: const Icon(Icons.visibility_outlined, size: 16),
+                            icon: const Icon(
+                              Icons.visibility_outlined,
+                              size: 16,
+                            ),
                             label: const Text('معاينة 80mm'),
                           ),
                           const SizedBox(width: 8),
-                          TextButton.icon(
+                          FilledButton.tonalIcon(
                             onPressed: spooler.isBusy
                                 ? null
                                 : () => spooler.reprintJob(job.id),

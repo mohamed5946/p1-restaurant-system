@@ -7,7 +7,8 @@ import '../view_models/customer_view_model.dart';
 import 'cart_checkout_page.dart';
 
 /// Product customization page using [MenuItemModel.options] in integer piasters,
-/// note to restaurant, parabolic fly-to-cart, and exact [P1Formatters.formatMoneyFullPiasters].
+/// enforcing `minSelect`, `maxSelect`, and per-branch choice availability,
+/// with note to restaurant, parabolic fly-to-cart, and Qadora Purple & Gold styling.
 class DishDetailPage extends StatefulWidget {
   final MenuItemModel dish;
   final String branchNameAr;
@@ -28,8 +29,7 @@ class _DishDetailPageState extends State<DishDetailPage> {
   final GlobalKey _addBtnKey = GlobalKey();
   final GlobalKey _cartTargetKey = GlobalKey();
 
-  final Map<String, String> _selectedRadioByGroup = <String, String>{};
-  final Set<String> _checkedMultiOptionIds = <String>{};
+  final Map<String, Set<String>> _selectedByGroup = <String, Set<String>>{};
   int _qty = 1;
   bool _scrolled = false;
 
@@ -37,9 +37,20 @@ class _DishDetailPageState extends State<DishDetailPage> {
   void initState() {
     super.initState();
     for (final grp in widget.dish.options) {
-      if (grp.isRadio && grp.choices.isNotEmpty) {
-        _selectedRadioByGroup[grp.id] = grp.choices.first.id;
+      final initial = <String>{};
+      if (grp.isRadio) {
+        final firstAvail =
+            grp.choices.where((c) => c.isAvailable).firstOrNull;
+        if (firstAvail != null) {
+          initial.add(firstAvail.id);
+        }
+      } else if (grp.minSelect > 0) {
+        for (final c
+            in grp.choices.where((c) => c.isAvailable).take(grp.minSelect)) {
+          initial.add(c.id);
+        }
       }
+      _selectedByGroup[grp.id] = initial;
     }
     _scrollCtrl.addListener(_onScroll);
   }
@@ -59,21 +70,33 @@ class _DishDetailPageState extends State<DishDetailPage> {
     super.dispose();
   }
 
+  Set<String> _groupSet(String groupId) =>
+      _selectedByGroup.putIfAbsent(groupId, () => <String>{});
+
+  String? get _validationNoticeAr {
+    for (final grp in widget.dish.options) {
+      final count = _groupSet(grp.id).length;
+      if (count < grp.minSelect) {
+        return P1Formatters.toWesternDigits(
+          'اختر ${grp.minSelect} على الأقل من «${grp.titleAr}»',
+        );
+      }
+      if (grp.maxSelect > 0 && count > grp.maxSelect) {
+        return P1Formatters.toWesternDigits(
+          'الحد الأقصى في «${grp.titleAr}» هو ${grp.maxSelect}',
+        );
+      }
+    }
+    return null;
+  }
+
   int get _unitPricePiasters {
     int price = widget.dish.effectivePricePiasters;
     for (final grp in widget.dish.options) {
-      if (grp.isRadio) {
-        final chosenId = _selectedRadioByGroup[grp.id];
-        for (final c in grp.choices) {
-          if (c.id == chosenId) {
-            price += c.deltaPiasters;
-          }
-        }
-      } else {
-        for (final c in grp.choices) {
-          if (_checkedMultiOptionIds.contains(c.id)) {
-            price += c.deltaPiasters;
-          }
+      final selected = _groupSet(grp.id);
+      for (final c in grp.choices) {
+        if (selected.contains(c.id)) {
+          price += c.deltaPiasters;
         }
       }
     }
@@ -83,16 +106,10 @@ class _DishDetailPageState extends State<DishDetailPage> {
   List<String> get _selectedOptionIds {
     final ids = <String>[];
     for (final grp in widget.dish.options) {
-      if (grp.isRadio) {
-        final chosenId = _selectedRadioByGroup[grp.id];
-        if (chosenId != null && chosenId.isNotEmpty) {
-          ids.add(chosenId);
-        }
-      } else {
-        for (final c in grp.choices) {
-          if (_checkedMultiOptionIds.contains(c.id)) {
-            ids.add(c.id);
-          }
+      final selected = _groupSet(grp.id);
+      for (final c in grp.choices) {
+        if (selected.contains(c.id)) {
+          ids.add(c.id);
         }
       }
     }
@@ -102,25 +119,68 @@ class _DishDetailPageState extends State<DishDetailPage> {
   String get _modsSummaryAr {
     final labels = <String>[];
     for (final grp in widget.dish.options) {
-      if (grp.isRadio) {
-        final chosenId = _selectedRadioByGroup[grp.id];
-        for (final c in grp.choices) {
-          if (c.id == chosenId) {
-            labels.add(c.nameAr);
-          }
-        }
-      } else {
-        for (final c in grp.choices) {
-          if (_checkedMultiOptionIds.contains(c.id)) {
-            labels.add(c.nameAr);
-          }
+      final selected = _groupSet(grp.id);
+      for (final c in grp.choices) {
+        if (selected.contains(c.id)) {
+          labels.add(c.nameAr);
         }
       }
     }
     return labels.isEmpty ? 'عادي' : labels.join(' · ');
   }
 
+  void _toggleChoice(MenuOptionGroupModel grp, MenuOptionChoiceModel choice) {
+    if (!choice.isAvailable) {
+      showFoodieToast(
+        context,
+        title: 'هذا الاختيار غير متاح حاليًا في الفرع',
+        icon: Icons.info_outline_rounded,
+      );
+      return;
+    }
+
+    setState(() {
+      final set = _groupSet(grp.id);
+      if (grp.isRadio || grp.maxSelect == 1) {
+        if (set.contains(choice.id) && grp.minSelect == 0) {
+          set.clear();
+        } else {
+          set
+            ..clear()
+            ..add(choice.id);
+        }
+        return;
+      }
+
+      if (set.contains(choice.id)) {
+        set.remove(choice.id);
+      } else {
+        if (grp.maxSelect > 0 && set.length >= grp.maxSelect) {
+          showFoodieToast(
+            context,
+            title: P1Formatters.toWesternDigits(
+              'الحد الأقصى في «${grp.titleAr}» هو ${grp.maxSelect}',
+            ),
+            icon: Icons.tune_rounded,
+          );
+          return;
+        }
+        set.add(choice.id);
+      }
+    });
+  }
+
   void _handleAddToCart(CustomerViewModel vm) {
+    final notice = _validationNoticeAr;
+    if (notice != null) {
+      showFoodieToast(
+        context,
+        title: notice,
+        icon: Icons.error_outline_rounded,
+      );
+      return;
+    }
+
     final qty = _qty;
     final unitPiasters = _unitPricePiasters;
     final selectedIds = _selectedOptionIds;
@@ -154,12 +214,28 @@ class _DishDetailPageState extends State<DishDetailPage> {
     );
   }
 
+  String _groupRuleSubtitle(MenuOptionGroupModel grp) {
+    if (grp.minSelect > 0 && grp.maxSelect == 1) {
+      return 'إجباري · اختر 1';
+    }
+    if (grp.minSelect > 0 && grp.maxSelect > 1) {
+      return P1Formatters.toWesternDigits(
+        'إجباري · من ${grp.minSelect} إلى ${grp.maxSelect}',
+      );
+    }
+    if (grp.maxSelect > 0) {
+      return P1Formatters.toWesternDigits('اختياري · حتى ${grp.maxSelect}');
+    }
+    return 'اختياري';
+  }
+
   @override
   Widget build(BuildContext context) {
     final vm = CustomerViewModelScope.of(context);
     final dish = widget.dish;
     final totalPiasters = _unitPricePiasters * _qty;
     final fallbackIcon = FoodieColors.categoryIconFor(dish.categoryId);
+    final validationNotice = _validationNoticeAr;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -223,7 +299,7 @@ class _DishDetailPageState extends State<DishDetailPage> {
               ],
               flexibleSpace: FlexibleSpaceBar(
                 background: Padding(
-                  padding: const EdgeInsets.fromLTRB(26, 86, 26, 14),
+                  padding: const EdgeInsets.fromLTRB(24, 84, 24, 14),
                   child: Hero(
                     tag: 'dish_${dish.id}',
                     child: ClipRRect(
@@ -238,10 +314,9 @@ class _DishDetailPageState extends State<DishDetailPage> {
               ),
             ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 128),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 138),
               sliver: SliverList(
                 delegate: SliverChildListDelegate(<Widget>[
-                  // Full Dish Name (NEVER truncated) + Exact Base Price
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -251,7 +326,7 @@ class _DishDetailPageState extends State<DishDetailPage> {
                           softWrap: true,
                           style: const TextStyle(
                             fontSize: 20,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: FontWeight.w900,
                             color: FoodieColors.text,
                             height: 1.28,
                           ),
@@ -264,8 +339,11 @@ class _DishDetailPageState extends State<DishDetailPage> {
                           vertical: 6,
                         ),
                         decoration: BoxDecoration(
-                          color: FoodieColors.limeSoft,
+                          color: FoodieColors.goldSoft,
                           borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: FoodieColors.gold.withValues(alpha: 0.6),
+                          ),
                         ),
                         child: Text(
                           P1Formatters.formatMoneyFullPiasters(
@@ -273,8 +351,8 @@ class _DishDetailPageState extends State<DishDetailPage> {
                           ),
                           style: const TextStyle(
                             fontSize: 15.5,
-                            fontWeight: FontWeight.w800,
-                            color: FoodieColors.oliveBottom,
+                            fontWeight: FontWeight.w900,
+                            color: FoodieColors.goldInk,
                           ),
                         ),
                       ),
@@ -283,24 +361,44 @@ class _DishDetailPageState extends State<DishDetailPage> {
                   const SizedBox(height: 6),
                   Text(
                     P1Formatters.toWesternDigits(
-                      '${widget.branchNameAr} · ★ ${dish.rating} (${dish.reviewsLabel})',
+                      '${widget.branchNameAr} · ★ ${dish.rating}',
                     ),
                     softWrap: true,
                     style: const TextStyle(
                       fontSize: 12.5,
                       color: FoodieColors.textSecondary,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  Text(
-                    dish.descriptionAr,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      color: FoodieColors.textSecondary,
-                      height: 1.5,
+                  if (dish.descriptionAr.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      dish.descriptionAr,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        color: FoodieColors.textSecondary,
+                        height: 1.5,
+                      ),
                     ),
-                  ),
+                  ],
+                  if (dish.ingredientsAr.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: FoodieColors.softPurple,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        'المكونات: ${dish.ingredientsAr}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: FoodieColors.royalPurple,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 10,
@@ -312,12 +410,13 @@ class _DishDetailPageState extends State<DishDetailPage> {
                           'تحضير ${dish.prepMinutes} دقيقة',
                         ),
                       ),
-                      _MetaBadge(
-                        icon: Icons.local_fire_department_rounded,
-                        label: P1Formatters.toWesternDigits(
-                          '${dish.calories} سعر حراري',
+                      if (dish.calories > 0)
+                        _MetaBadge(
+                          icon: Icons.local_fire_department_rounded,
+                          label: P1Formatters.toWesternDigits(
+                            '${dish.calories} سعر حراري',
+                          ),
                         ),
-                      ),
                       if (dish.branchOnlyId != null)
                         const _MetaBadge(
                           icon: Icons.stars_rounded,
@@ -328,8 +427,11 @@ class _DishDetailPageState extends State<DishDetailPage> {
                   ),
                   const Divider(height: 28, color: FoodieColors.border),
 
-                  // Dynamic Integer-Piaster Option Groups
+                  // Dynamic Option Groups with minSelect & maxSelect
                   ...dish.options.map((grp) {
+                    final selectedSet = _groupSet(grp.id);
+                    final missingRequired = selectedSet.length < grp.minSelect;
+
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 18),
                       child: Column(
@@ -342,108 +444,102 @@ class _DishDetailPageState extends State<DishDetailPage> {
                                   grp.titleAr,
                                   style: const TextStyle(
                                     fontSize: 15.5,
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w900,
                                   ),
                                 ),
                               ),
-                              if (grp.badgeAr.isNotEmpty)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: grp.isRequired
-                                        ? FoodieColors.limeSoft
-                                        : const Color(0xFFF2F4F6),
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    P1Formatters.toWesternDigits(grp.badgeAr),
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      color: grp.isRequired
-                                          ? FoodieColors.limeText
-                                          : FoodieColors.textSecondary,
-                                    ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: missingRequired
+                                      ? FoodieColors.goldSoft
+                                      : (grp.isRequired
+                                            ? FoodieColors.softPurple
+                                            : const Color(0xFFF2F4F6)),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  _groupRuleSubtitle(grp),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: missingRequired
+                                        ? FoodieColors.goldInk
+                                        : (grp.isRequired
+                                              ? FoodieColors.royalPurple
+                                              : FoodieColors.textSecondary),
                                   ),
                                 ),
+                              ),
                             ],
                           ),
                           const SizedBox(height: 8),
                           ...grp.choices.map((choice) {
-                            final selected = grp.isRadio
-                                ? _selectedRadioByGroup[grp.id] == choice.id
-                                : _checkedMultiOptionIds.contains(choice.id);
+                            final selected = selectedSet.contains(choice.id);
+                            final avail = choice.isAvailable;
 
                             final String deltaLabel;
-                            if (grp.isRadio) {
-                              deltaLabel = P1Formatters.formatMoneyFullPiasters(
-                                dish.effectivePricePiasters +
-                                    choice.deltaPiasters,
-                              );
+                            if (!avail) {
+                              deltaLabel = 'غير متاح بالفرع';
                             } else if (choice.deltaPiasters == 0) {
-                              deltaLabel = 'مجاناً';
+                              deltaLabel = 'بدون زيادة';
                             } else {
                               deltaLabel =
                                   '+${P1Formatters.formatMoneyFullPiasters(choice.deltaPiasters)}';
                             }
 
-                            return InkWell(
-                              key: ValueKey<String>(
-                                'dish_option_${grp.id}_${choice.id}',
-                              ),
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () {
-                                setState(() {
-                                  if (grp.isRadio) {
-                                    _selectedRadioByGroup[grp.id] = choice.id;
-                                  } else {
-                                    if (!_checkedMultiOptionIds.remove(
-                                      choice.id,
-                                    )) {
-                                      _checkedMultiOptionIds.add(choice.id);
-                                    }
-                                  }
-                                });
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                  horizontal: 4,
+                            return Opacity(
+                              opacity: avail ? 1.0 : 0.48,
+                              child: InkWell(
+                                key: ValueKey<String>(
+                                  'dish_option_${grp.id}_${choice.id}',
                                 ),
-                                child: Row(
-                                  children: [
-                                    grp.isRadio
-                                        ? FoodieOptionRadio(selected: selected)
-                                        : FoodieOptionCheckbox(
-                                            checked: selected,
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () => _toggleChoice(grp, choice),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 10,
+                                    horizontal: 4,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      (grp.isRadio || grp.maxSelect == 1)
+                                          ? FoodieOptionRadio(
+                                              selected: selected,
+                                            )
+                                          : QadoraOptionMultiIndicator(
+                                              selected: selected,
+                                            ),
+                                      const SizedBox(width: 11),
+                                      Expanded(
+                                        child: Text(
+                                          choice.nameAr,
+                                          softWrap: true,
+                                          style: TextStyle(
+                                            color: FoodieColors.text,
+                                            fontSize: 13.5,
+                                            fontWeight: selected
+                                                ? FontWeight.w800
+                                                : FontWeight.w600,
                                           ),
-                                    const SizedBox(width: 11),
-                                    Expanded(
-                                      child: Text(
-                                        choice.nameAr,
-                                        softWrap: true,
-                                        style: TextStyle(
-                                          color: FoodieColors.text,
-                                          fontSize: 13.5,
-                                          fontWeight: selected
-                                              ? FontWeight.w800
-                                              : FontWeight.w500,
                                         ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      deltaLabel,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                        color: FoodieColors.textSecondary,
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        deltaLabel,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: !avail
+                                              ? FoodieColors.danger
+                                              : FoodieColors.textSecondary,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ),
                             );
@@ -454,17 +550,17 @@ class _DishDetailPageState extends State<DishDetailPage> {
                   }),
 
                   const Text(
-                    'ملحوظة للمطعم',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                    'ملاحظة على هذا الصنف للمطبخ (اختياري)',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
                   ),
                   const SizedBox(height: 8),
                   TextField(
                     key: const ValueKey<String>('dish_note_field'),
                     controller: _noteCtrl,
                     maxLength: 200,
-                    maxLines: 3,
+                    maxLines: 2,
                     decoration: InputDecoration(
-                      hintText: 'مثال: بدون بصل، تسوية زيادة، مناديل إضافية...',
+                      hintText: 'مثال: دقة زيادة، بدون بصل، شطة خفيفة...',
                       hintStyle: const TextStyle(
                         color: FoodieColors.textMuted,
                         fontSize: 13,
@@ -476,7 +572,7 @@ class _DishDetailPageState extends State<DishDetailPage> {
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(14),
                         borderSide: const BorderSide(
-                          color: FoodieColors.lime,
+                          color: FoodieColors.royalPurple,
                           width: 1.8,
                         ),
                       ),
@@ -495,67 +591,86 @@ class _DishDetailPageState extends State<DishDetailPage> {
           child: SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    height: 48,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF4F6F4),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Row(
-                      children: [
-                        _QtyCircleBtn(
-                          icon: Icons.remove_rounded,
-                          onTap: () {
-                            if (_qty > 1) {
-                              setState(() => _qty--);
-                            }
-                          },
-                        ),
-                        SizedBox(
-                          width: 30,
-                          child: Text(
-                            P1Formatters.toWesternDigits('$_qty'),
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                        _QtyCircleBtn(
-                          icon: Icons.add_rounded,
-                          onTap: () => setState(() => _qty++),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: SizedBox(
-                      key: _addBtnKey,
-                      height: 48,
-                      child: ElevatedButton(
-                        key: const ValueKey<String>('dish_add_to_cart_cta'),
-                        onPressed: () => _handleAddToCart(vm),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: FoodieColors.lime,
-                          foregroundColor: FoodieColors.limeInk,
-                          elevation: 0,
-                          shape: const StadiumBorder(),
-                        ),
-                        child: Text(
-                          'أضف للسلة · ${P1Formatters.formatMoneyFullPiasters(totalPiasters)}',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                          ),
+                  if (validationNotice != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        validationNotice,
+                        style: const TextStyle(
+                          fontSize: 11.8,
+                          fontWeight: FontWeight.w800,
+                          color: FoodieColors.royalPurple,
                         ),
                       ),
                     ),
+                  Row(
+                    children: [
+                      Container(
+                        height: 48,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        decoration: BoxDecoration(
+                          color: FoodieColors.softPurple,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          children: [
+                            _QtyCircleBtn(
+                              icon: Icons.remove_rounded,
+                              onTap: () {
+                                if (_qty > 1) {
+                                  setState(() => _qty--);
+                                }
+                              },
+                            ),
+                            SizedBox(
+                              width: 30,
+                              child: Text(
+                                P1Formatters.toWesternDigits('$_qty'),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                            _QtyCircleBtn(
+                              icon: Icons.add_rounded,
+                              onTap: () => setState(() => _qty++),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: SizedBox(
+                          key: _addBtnKey,
+                          height: 48,
+                          child: ElevatedButton(
+                            key: const ValueKey<String>('dish_add_to_cart_cta'),
+                            onPressed: () => _handleAddToCart(vm),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: validationNotice == null
+                                  ? FoodieColors.gold
+                                  : FoodieColors.border,
+                              foregroundColor: FoodieColors.goldInk,
+                              elevation: 0,
+                              shape: const StadiumBorder(),
+                            ),
+                            child: Text(
+                              'أضف للسلة · ${P1Formatters.formatMoneyFullPiasters(totalPiasters)}',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -583,7 +698,7 @@ class _MetaBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: highlighted ? FoodieColors.limeSoft : const Color(0xFFF4F6F4),
+        color: highlighted ? FoodieColors.softPurple : FoodieColors.fieldBg,
         borderRadius: BorderRadius.circular(999),
       ),
       child: Row(
@@ -593,7 +708,7 @@ class _MetaBadge extends StatelessWidget {
             icon,
             size: 14,
             color: highlighted
-                ? FoodieColors.limeText
+                ? FoodieColors.royalPurple
                 : FoodieColors.textSecondary,
           ),
           const SizedBox(width: 5),
@@ -601,9 +716,9 @@ class _MetaBadge extends StatelessWidget {
             label,
             style: TextStyle(
               fontSize: 11.5,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w800,
               color: highlighted
-                  ? FoodieColors.oliveBottom
+                  ? FoodieColors.royalPurple
                   : FoodieColors.textSecondary,
             ),
           ),
@@ -631,7 +746,7 @@ class _QtyCircleBtn extends StatelessWidget {
           color: Colors.white,
           shape: BoxShape.circle,
         ),
-        child: Icon(icon, size: 17, color: FoodieColors.text),
+        child: Icon(icon, size: 17, color: FoodieColors.royalPurple),
       ),
     );
   }

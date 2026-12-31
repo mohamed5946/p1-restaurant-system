@@ -27,14 +27,16 @@ Future<void> main() async {
   );
   final authGateway = RemoteAuthGateway(httpClient);
   final courierGateway = RemoteCourierGateway(httpClient);
+  final eventsGateway = RemoteRealtimeEventsGateway(httpClient);
 
   final viewModel = CourierViewModel(
     config: config,
     authGateway: authGateway,
     courierGateway: courierGateway,
+    eventsGateway: eventsGateway,
     logger: logger,
     locationProvider: const GeolocatorCourierLocationProvider(),
-    autoPollInterval: const Duration(seconds: 15),
+    autoPollInterval: const Duration(seconds: 12),
   );
 
   runApp(CourierApp(viewModel: viewModel));
@@ -51,7 +53,7 @@ class CourierApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'كابتن الدليفري - جولدن جريل',
+      title: 'كابتن الدليفري — قدورة',
       debugShowCheckedModeBanner: false,
       theme: CourierPalette.buildTheme(),
       builder: (context, child) {
@@ -125,9 +127,9 @@ class _CourierHomeShellState extends State<CourierHomeShell> {
       bottomNavigationBar: FloatingPillNav(
         currentIndex: tabIndex,
         onTap: vm.setTab,
-        activeColor: CourierPalette.forestInk,
-        badgeColor: CourierPalette.limeVolt,
-        badgeTextColor: CourierPalette.limeInk,
+        activeColor: CourierPalette.royalPurple,
+        badgeColor: CourierPalette.gold,
+        badgeTextColor: CourierPalette.goldInk,
         items: <FloatingPillNavItem>[
           FloatingPillNavItem(
             icon: Icons.inventory_2_outlined,
@@ -138,7 +140,7 @@ class _CourierHomeShellState extends State<CourierHomeShell> {
           FloatingPillNavItem(
             icon: Icons.two_wheeler_outlined,
             activeIcon: Icons.two_wheeler_rounded,
-            label: 'التوصيل الحالي',
+            label: 'التوصيلة الحالية',
             badgeCount: vm.hasActiveOrder ? 1 : 0,
           ),
           FloatingPillNavItem(

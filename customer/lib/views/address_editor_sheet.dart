@@ -38,7 +38,7 @@ Future<void> showManualBranchPickerSheet(
                     width: 42,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: const Color(0xFFDCDFE4),
+                      color: FoodieColors.border,
                       borderRadius: BorderRadius.circular(99),
                     ),
                   ),
@@ -46,7 +46,7 @@ Future<void> showManualBranchPickerSheet(
                 const SizedBox(height: 14),
                 const Text(
                   'فرع التحضير وزمن التوصيل المتوقع',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
                 ),
                 const SizedBox(height: 4),
                 const Text(
@@ -83,10 +83,12 @@ Future<void> showManualBranchPickerSheet(
                     margin: const EdgeInsets.only(bottom: 10),
                     padding: const EdgeInsets.all(13),
                     decoration: BoxDecoration(
-                      color: isAuto ? FoodieColors.limeSoft : Colors.white,
+                      color: isAuto ? FoodieColors.softPurple : Colors.white,
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(
-                        color: isAuto ? FoodieColors.lime : FoodieColors.border,
+                        color: isAuto
+                            ? FoodieColors.royalPurple
+                            : FoodieColors.border,
                         width: 1.6,
                       ),
                     ),
@@ -94,7 +96,7 @@ Future<void> showManualBranchPickerSheet(
                       children: [
                         const Icon(
                           Icons.auto_awesome_rounded,
-                          color: FoodieColors.limeText,
+                          color: FoodieColors.royalPurple,
                           size: 20,
                         ),
                         const SizedBox(width: 10),
@@ -124,6 +126,23 @@ Future<void> showManualBranchPickerSheet(
                     ),
                   ),
                 ),
+
+                if (candidates.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: FoodieColors.bg,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Text(
+                      'لم يتم إضافة فروع نشطة بعد من لوحة مدير المطعم.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: FoodieColors.textSecondary,
+                      ),
+                    ),
+                  ),
 
                 // Server candidate branches
                 ...candidates.map((cand) {
@@ -166,12 +185,12 @@ Future<void> showManualBranchPickerSheet(
                         padding: const EdgeInsets.all(13),
                         decoration: BoxDecoration(
                           color: selectedManual
-                              ? FoodieColors.limeSoft
+                              ? FoodieColors.softPurple
                               : Colors.white,
                           borderRadius: BorderRadius.circular(16),
                           border: Border.all(
                             color: selectedManual
-                                ? FoodieColors.lime
+                                ? FoodieColors.royalPurple
                                 : FoodieColors.border,
                             width: 1.5,
                           ),
@@ -234,8 +253,7 @@ Future<void> showManualBranchPickerSheet(
   );
 }
 
-/// Opens Address Picker / Editor supporting both GPS coordinates AND manual Area + Street
-/// (when GPS permission is denied, server matches the typed Area against branch delivery zones).
+/// Opens Address Picker / Editor supporting GPS coordinates AND manual Area + Street + Landmark.
 Future<void> showCustomerAddressEditorSheet(
   BuildContext context,
   CustomerViewModel vm, {
@@ -244,6 +262,7 @@ Future<void> showCustomerAddressEditorSheet(
   final labelCtrl = TextEditingController(text: existing?.label ?? 'البيت');
   final areaCtrl = TextEditingController(text: existing?.area ?? '');
   final streetCtrl = TextEditingController(text: existing?.street ?? '');
+  final landmarkCtrl = TextEditingController(text: existing?.landmark ?? '');
   double? capturedLat = existing?.lat;
   double? capturedLng = existing?.lng;
   bool locating = false;
@@ -275,7 +294,7 @@ Future<void> showCustomerAddressEditorSheet(
                     width: 40,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: const Color(0xFFDCDFE4),
+                      color: FoodieColors.border,
                       borderRadius: BorderRadius.circular(99),
                     ),
                   ),
@@ -283,11 +302,11 @@ Future<void> showCustomerAddressEditorSheet(
                 const SizedBox(height: 14),
                 Text(
                   existing == null
-                      ? 'تحديد عنوان التوصيل وتوجيه الفرع'
+                      ? 'تحديد عنوان التوصيل وتوجيه أقرب فرع'
                       : 'تعديل عنوان التوصيل',
                   style: const TextStyle(
                     fontSize: 17,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -323,7 +342,7 @@ Future<void> showCustomerAddressEditorSheet(
                                   context,
                                   title: 'تم رفض إذن الموقع',
                                   subtitle:
-                                      'أدخل المنطقة يدويًا (مثل مدينة نصر أو الكوربة) لتوجيه الفرع',
+                                      'أدخل المنطقة والشارع يدويًا لتوجيه الفرع',
                                   icon: Icons.edit_location_alt_rounded,
                                 );
                               }
@@ -347,11 +366,15 @@ Future<void> showCustomerAddressEditorSheet(
                                 final m = marks.first;
                                 if ((m.subLocality ?? '').trim().isNotEmpty) {
                                   areaCtrl.text = m.subLocality!.trim();
-                                } else if ((m.locality ?? '').trim().isNotEmpty) {
+                                } else if ((m.locality ?? '')
+                                    .trim()
+                                    .isNotEmpty) {
                                   areaCtrl.text = m.locality!.trim();
                                 }
                                 final st = [m.street, m.thoroughfare]
-                                    .where((s) => s != null && s.trim().isNotEmpty)
+                                    .where(
+                                      (s) => s != null && s.trim().isNotEmpty,
+                                    )
                                     .join('، ');
                                 if (st.isNotEmpty) {
                                   streetCtrl.text = st;
@@ -379,8 +402,11 @@ Future<void> showCustomerAddressEditorSheet(
                           }
                         },
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: FoodieColors.limeText,
-                    side: const BorderSide(color: FoodieColors.lime, width: 1.5),
+                    foregroundColor: FoodieColors.royalPurple,
+                    side: const BorderSide(
+                      color: FoodieColors.royalPurple,
+                      width: 1.5,
+                    ),
                     shape: const StadiumBorder(),
                     padding: const EdgeInsets.symmetric(vertical: 12),
                   ),
@@ -390,7 +416,7 @@ Future<void> showCustomerAddressEditorSheet(
                           height: 17,
                           child: CircularProgressIndicator(
                             strokeWidth: 2.2,
-                            color: FoodieColors.limeText,
+                            color: FoodieColors.royalPurple,
                           ),
                         )
                       : const Icon(Icons.my_location_rounded, size: 19),
@@ -411,7 +437,7 @@ Future<void> showCustomerAddressEditorSheet(
                     style: const TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: FoodieColors.limeText,
+                      color: FoodieColors.royalPurple,
                     ),
                   ),
                 ],
@@ -429,7 +455,7 @@ Future<void> showCustomerAddressEditorSheet(
                 TextField(
                   controller: areaCtrl,
                   decoration: InputDecoration(
-                    labelText: 'المنطقة / الحي (مثال: مدينة نصر أو الكوربة)',
+                    labelText: 'المنطقة / الحي',
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(14),
                     ),
@@ -440,7 +466,17 @@ Future<void> showCustomerAddressEditorSheet(
                   controller: streetCtrl,
                   maxLines: 2,
                   decoration: InputDecoration(
-                    labelText: 'الشارع ورقم العمارة والشقة',
+                    labelText: 'الشارع ورقم العمارة والدور والشقة',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: landmarkCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'علامة مميزة قريبة (اختياري)',
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(14),
                     ),
@@ -463,10 +499,9 @@ Future<void> showCustomerAddressEditorSheet(
                       await vm.saveAddress(
                         existingId: existing?.id,
                         label: labelCtrl.text,
-                        area: areaCtrl.text.trim().isEmpty
-                            ? 'مدينة نصر'
-                            : areaCtrl.text,
+                        area: areaCtrl.text,
                         street: streetCtrl.text,
+                        landmark: landmarkCtrl.text,
                         lat: capturedLat,
                         lng: capturedLng,
                       );
@@ -483,14 +518,17 @@ Future<void> showCustomerAddressEditorSheet(
                       }
                     },
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: FoodieColors.lime,
-                      foregroundColor: FoodieColors.limeInk,
+                      backgroundColor: FoodieColors.gold,
+                      foregroundColor: FoodieColors.goldInk,
                       elevation: 0,
                       shape: const StadiumBorder(),
                     ),
                     child: const Text(
                       'حفظ العنوان وتحديث الفرع',
-                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 15,
+                      ),
                     ),
                   ),
                 ),
@@ -504,4 +542,5 @@ Future<void> showCustomerAddressEditorSheet(
   labelCtrl.dispose();
   areaCtrl.dispose();
   streetCtrl.dispose();
+  landmarkCtrl.dispose();
 }

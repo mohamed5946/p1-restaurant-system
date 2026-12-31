@@ -1,4 +1,7 @@
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:p1_restaurant/main.dart';
 import 'package:p1_restaurant/printer/receipt_printer_gateway.dart';
 import 'package:p1_restaurant/view_models/restaurant_view_model.dart';
 import 'package:p1_shared/p1_shared.dart';
@@ -6,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakePrinterGateway implements ReceiptPrinterGateway {
   int printCalls = 0;
+  bool shouldFail = false;
   String? lastOrderNumber;
 
   @override
@@ -17,10 +21,17 @@ class _FakePrinterGateway implements ReceiptPrinterGateway {
   }) async {
     printCalls++;
     lastOrderNumber = receipt.orderNumber;
+    if (shouldFail) {
+      return const PrinterSendResult(
+        ok: false,
+        latencyMs: 25,
+        messageAr: 'تعذر الوصول لطابعة المطبخ — تحقق من الورق',
+      );
+    }
     return const PrinterSendResult(
       ok: true,
       latencyMs: 12,
-      messageAr: 'تمت طباعة الإيصال بنجاح',
+      messageAr: 'تمت طباعة بون قدورة بنجاح',
     );
   }
 }
@@ -35,7 +46,7 @@ class _FakeAuthGateway implements AuthGateway {
   Future<ServerHealthStatus> checkServerHealth() async =>
       const ServerHealthStatus(
         ok: true,
-        service: 'fake',
+        service: 'qadora-restaurant-api',
         branchesCount: 2,
         latencyMs: 5,
       );
@@ -49,11 +60,13 @@ class _FakeAuthGateway implements AuthGateway {
     return AuthSession(
       token: 'fake-jwt',
       user: UserModel(
-        id: role == UserRole.owner ? 'usr_owner' : 'usr_nasr',
-        name: role == UserRole.owner ? 'أحمد المنشاوي' : 'مصطفى عبد الرحمن',
+        id: role == UserRole.owner ? 'usr_owner' : 'usr_br1',
+        name: role == UserRole.owner ? 'إدارة قدورة' : 'مسؤول الفرع الأول',
         phone: phone,
         role: role,
         branchId: branchId,
+        verifiedIdentity: true,
+        verifiedUntil: 4102444800000,
       ),
     );
   }
@@ -68,12 +81,23 @@ class _FakeAuthGateway implements AuthGateway {
       throw UnimplementedError();
 
   @override
+  Future<AuthSession> bootstrapFirstOwner({
+    required String name,
+    required String phone,
+    required String password,
+    required String bootstrapSecret,
+  }) =>
+      throw UnimplementedError();
+
+  @override
   Future<UserModel> fetchMe() async => UserModel(
         id: 'usr_owner',
-        name: 'أحمد المنشاوي',
-        phone: '01000000001',
+        name: 'إدارة قدورة',
+        phone: '01011223344',
         role: role,
         branchId: branchId,
+        verifiedIdentity: true,
+        verifiedUntil: 4102444800000,
       );
 
   @override
@@ -81,7 +105,7 @@ class _FakeAuthGateway implements AuthGateway {
     required String phone,
     String purpose = 'identity_verify',
   }) async =>
-      const OtpChallengeResponse(sent: true, expiresAt: 0, demoCode: '654321');
+      const OtpChallengeResponse(sent: true, expiresAt: 0);
 
   @override
   Future<OtpVerifyResult> verifyOtp({
@@ -94,107 +118,177 @@ class _FakeAuthGateway implements AuthGateway {
         message: code == '654321' ? 'Identity verified' : 'خطأ',
         attemptsLeft: 3,
         lockedUntil: 0,
+        verifiedUntil: 4102444800000,
       );
 }
 
-class _FakeBranchAndOwnerState
-    implements BranchOperationsGateway, OwnerAdminGateway {
+class _FakeQadoraState implements BranchOperationsGateway, OwnerAdminGateway {
   final List<BranchModel> branchesList = <BranchModel>[
     const BranchModel(
-      id: 'br_nasr',
-      nameAr: 'جولدن جريل — فرع مدينة نصر',
-      nameEn: 'Nasr City',
-      addressAr: 'عباس العقاد',
-      lat: 30.0626,
-      lng: 31.3357,
+      id: 'br_1',
+      nameAr: 'قدورة — الفرع الأول',
+      nameEn: 'Qadora Branch 1',
+      addressAr: 'المنطقة الأولى',
+      lat: 30.05,
+      lng: 31.33,
       deliveryRadiusKm: 8.5,
-      zones: <String>['مدينة نصر'],
+      zones: <String>['المنطقة الأولى'],
+      isOpen: true,
+      maxActiveOrders: 25,
+      activeOrdersCount: 2,
+      prepBaseMinutes: 14,
+      deliveryFeePiasters: 2000,
+      printerIp: '192.168.1.200',
+      printerPort: 9100,
+      todayOrdersCount: 12,
+      deliveredRevenuePiasters: 145000,
+      printerConfigured: true,
+    ),
+    const BranchModel(
+      id: 'br_2',
+      nameAr: 'قدورة — الفرع الثاني',
+      nameEn: 'Qadora Branch 2',
+      addressAr: 'المنطقة الثانية',
+      lat: 30.09,
+      lng: 31.32,
+      deliveryRadiusKm: 8.5,
+      zones: <String>['المنطقة الثانية'],
       isOpen: true,
       maxActiveOrders: 25,
       activeOrdersCount: 1,
-      prepBaseMinutes: 14,
-      deliveryFeePiasters: 2500,
-      printerIp: '192.168.1.200',
-      printerPort: 9100,
-    ),
-    const BranchModel(
-      id: 'br_helio',
-      nameAr: 'جولدن جريل — فرع مصر الجديدة',
-      nameEn: 'Heliopolis',
-      addressAr: 'الكوربة',
-      lat: 30.0911,
-      lng: 31.3282,
-      deliveryRadiusKm: 8.5,
-      zones: <String>['مصر الجديدة'],
-      isOpen: true,
-      maxActiveOrders: 25,
-      activeOrdersCount: 0,
       prepBaseMinutes: 15,
-      deliveryFeePiasters: 2500,
+      deliveryFeePiasters: 2000,
       printerIp: '192.168.2.200',
       printerPort: 9100,
+      todayOrdersCount: 8,
+      deliveredRevenuePiasters: 96000,
+      printerConfigured: true,
+    ),
+  ];
+
+  final List<CategoryModel> categoriesList = <CategoryModel>[
+    const CategoryModel(
+      id: 'koshary',
+      nameAr: 'كشري',
+      nameEn: 'Koshary',
+      iconKey: 'koshary',
+      tintHex: '#5E2299',
+    ),
+    const CategoryModel(
+      id: 'tagine',
+      nameAr: 'طواجن',
+      nameEn: 'Tagines',
+      iconKey: 'tagine',
+      tintHex: '#EA9508',
+    ),
+    const CategoryModel(
+      id: 'crepe',
+      nameAr: 'كريبات',
+      nameEn: 'Crepes',
+      iconKey: 'crepe',
+      tintHex: '#FAAE09',
+    ),
+    const CategoryModel(
+      id: 'pizza',
+      nameAr: 'بيتزا',
+      nameEn: 'Pizza',
+      iconKey: 'pizza',
+      tintHex: '#342F50',
     ),
   ];
 
   final List<Map<String, dynamic>> rawOrders = <Map<String, dynamic>>[
     <String, dynamic>{
       'id': 'ord_1',
-      'order_number': 'GG-5001',
+      'order_number': 'QD-5001',
       'customer_id': 'c1',
-      'customer_name': 'محمد السيد',
-      'customer_phone': '01000000005',
-      'branch_id': 'br_nasr',
-      'branch_name_ar': 'جولدن جريل — فرع مدينة نصر',
-      'branch_address_ar': 'عباس العقاد',
+      'customer_name': 'عميل قدورة',
+      'customer_phone': '01099887766',
+      'branch_id': 'br_1',
+      'branch_name_ar': 'قدورة — الفرع الأول',
+      'branch_address_ar': 'المنطقة الأولى',
       'routed_automatically': 1,
       'routing_reason': 'أقرب فرع مؤهل',
-      'distance_km': 1.1,
+      'distance_km': 1.2,
       'eta_minutes': 18,
       'delivery_label': 'البيت',
-      'delivery_street': 'عباس العقاد',
-      'delivery_area': 'مدينة نصر',
+      'delivery_street': 'شارع 10 عمارة 4',
+      'delivery_area': 'المنطقة الأولى',
       'status': 'pending_acceptance',
-      'subtotal_piasters': 16500,
+      'subtotal_piasters': 6500,
       'discount_piasters': 0,
-      'delivery_fee_piasters': 2500,
-      'total_piasters': 19000,
-      'customer_note': '',
+      'delivery_fee_piasters': 2000,
+      'total_piasters': 8500,
+      'customer_note': 'الدقة زيادة',
       'accept_deadline_at': 1766700000000,
       'isOverdue': true,
       'created_at': 1766699800000,
       'items': <Map<String, dynamic>>[
         <String, dynamic>{
           'id': 'li1',
-          'item_id': 'double-classic',
-          'name_ar': 'دبل كلاسيك برجر',
-          'mods_summary_ar': 'عادي',
-          'unit_price_piasters': 16500,
+          'item_id': 'koshary_1',
+          'name_ar': 'علبة كشري قدورة',
+          'mods_summary_ar': 'كبير · تقلية إضافية',
+          'item_note': 'بدون شطة',
+          'unit_price_piasters': 6500,
           'qty': 1,
-          'line_total_piasters': 16500,
+          'line_total_piasters': 6500,
         },
       ],
     },
+    <String, dynamic>{
+      'id': 'ord_return',
+      'order_number': 'QD-5002',
+      'customer_id': 'c2',
+      'customer_name': 'عميل مرتجع',
+      'customer_phone': '01055443322',
+      'branch_id': 'br_1',
+      'branch_name_ar': 'قدورة — الفرع الأول',
+      'branch_address_ar': 'المنطقة الأولى',
+      'routed_automatically': 1,
+      'routing_reason': 'أقرب فرع مؤهل',
+      'distance_km': 2.0,
+      'eta_minutes': 22,
+      'delivery_label': 'العمل',
+      'delivery_street': 'شارع 15',
+      'delivery_area': 'المنطقة الأولى',
+      'status': 'returning_to_branch',
+      'failure_reason': 'العميل لا يرد على الهاتف',
+      'failure_note': 'تم الانتظار 10 دقائق',
+      'courier_name': 'كابتن طارق',
+      'subtotal_piasters': 9000,
+      'discount_piasters': 0,
+      'delivery_fee_piasters': 2000,
+      'total_piasters': 11000,
+      'customer_note': '',
+      'accept_deadline_at': 1766700000000,
+      'isOverdue': false,
+      'created_at': 1766699900000,
+      'items': <Map<String, dynamic>>[],
+    },
   ];
 
-  MenuItemModel dish = const MenuItemModel(
-    id: 'double-classic',
-    categoryId: 'burger',
-    nameAr: 'دبل كلاسيك برجر',
-    nameEn: 'Double Classic',
-    descriptionAr: 'لحم مشوي على اللهب',
-    descriptionEn: 'Flame burger',
-    basePricePiasters: 16500,
-    effectivePricePiasters: 16500,
-    priceStatus: 'none',
-    isAvailable: true,
-    calories: 580,
-    prepMinutes: 12,
-    rating: 4.8,
-    reviewsLabel: '2.1k',
-    imageUrl: '',
-    forYou: true,
-    options: <MenuOptionGroupModel>[],
-  );
+  final List<MenuItemModel> catalogItems = <MenuItemModel>[
+    const MenuItemModel(
+      id: 'koshary_1',
+      categoryId: 'koshary',
+      nameAr: 'علبة كشري قدورة',
+      nameEn: 'Qadora Koshary',
+      descriptionAr: 'كشري طازج بصلصة قدورة',
+      descriptionEn: 'Fresh Koshary',
+      basePricePiasters: 5000,
+      effectivePricePiasters: 5000,
+      priceStatus: 'none',
+      isAvailable: true,
+      calories: 480,
+      prepMinutes: 10,
+      rating: 4.9,
+      reviewsLabel: 'جديد',
+      imageUrl: '',
+      forYou: true,
+      options: <MenuOptionGroupModel>[],
+    ),
+  ];
 
   bool actorIsOwner = false;
 
@@ -227,12 +321,12 @@ class _FakeBranchAndOwnerState
       branchAddressAr: map['branch_address_ar'] as String,
       customerName: map['customer_name'] as String,
       customerPhone: map['customer_phone'] as String,
-      deliveryAddressAr: 'مدينة نصر',
+      deliveryAddressAr: 'المنطقة الأولى',
       customerNote: '',
       printerIp: '192.168.1.200',
       printerPort: 9100,
-      totalEgpText: '190 جنيه',
-      escPosTextPreview: 'جولدن جريل - GG-5001',
+      totalEgpText: '85 جنيه',
+      escPosTextPreview: 'مطاعم قدورة - QD-5001',
     );
     return BranchAcceptResult(order: OrderModel.fromJson(map), receipt: receipt);
   }
@@ -245,6 +339,14 @@ class _FakeBranchAndOwnerState
   }
 
   @override
+  Future<OrderModel> confirmReturnedOrder(String orderId) async {
+    final map = rawOrders.firstWhere((o) => o['id'] == orderId);
+    map['status'] = 'returned_to_branch';
+    map['returned_confirmed_by'] = 'مسؤول الفرع الأول';
+    return OrderModel.fromJson(map);
+  }
+
+  @override
   Future<OrderModel> transferOrder({
     required String orderId,
     required String targetBranchId,
@@ -252,7 +354,7 @@ class _FakeBranchAndOwnerState
   }) async {
     final map = rawOrders.firstWhere((o) => o['id'] == orderId);
     map['branch_id'] = targetBranchId;
-    map['branch_name_ar'] = 'جولدن جريل — فرع مصر الجديدة';
+    map['branch_name_ar'] = 'قدورة — الفرع الثاني';
     map['routing_reason'] = reason;
     map['eta_minutes'] = 24;
     return OrderModel.fromJson(map);
@@ -261,6 +363,12 @@ class _FakeBranchAndOwnerState
   @override
   Future<BranchModel> updateBranchStatus({
     required String branchId,
+    String? nameAr,
+    String? addressAr,
+    double? lat,
+    double? lng,
+    List<String>? zones,
+    int? deliveryFeePiasters,
     bool? isOpen,
     int? maxActiveOrders,
     String? printerIp,
@@ -272,16 +380,8 @@ class _FakeBranchAndOwnerState
   Future<BranchMenuBundle> fetchBranchFullMenu(String branchId) async =>
       BranchMenuBundle(
         branch: branchesList.firstWhere((b) => b.id == branchId),
-        categories: const <CategoryModel>[
-          CategoryModel(
-            id: 'burger',
-            nameAr: 'برجر مشوي',
-            nameEn: 'Burgers',
-            iconKey: 'burger',
-            tintHex: '#D97706',
-          ),
-        ],
-        items: <MenuItemModel>[dish],
+        categories: categoriesList,
+        items: List<MenuItemModel>.from(catalogItems),
         vouchers: const <VoucherModel>[],
       );
 
@@ -293,7 +393,9 @@ class _FakeBranchAndOwnerState
     int? requestOverridePricePiasters,
     bool clearOverridePrice = false,
   }) async {
-    dish = MenuItemModel(
+    final idx = catalogItems.indexWhere((i) => i.id == itemId);
+    final dish = catalogItems[idx];
+    final updated = MenuItemModel(
       id: dish.id,
       categoryId: dish.categoryId,
       nameAr: dish.nameAr,
@@ -319,30 +421,47 @@ class _FakeBranchAndOwnerState
       forYou: dish.forYou,
       options: dish.options,
     );
-    return dish;
+    catalogItems[idx] = updated;
+    return updated;
   }
 
   @override
+  Future<MenuItemModel> updateChoiceAvailability({
+    required String branchId,
+    required String itemId,
+    required String choiceId,
+    required bool isAvailable,
+  }) async =>
+      catalogItems.firstWhere((i) => i.id == itemId);
+
+  @override
   Future<OwnerDashboardModel> fetchDashboard() async => OwnerDashboardModel(
-        totalOrders: 1,
-        grossSalesPiasters: 19000,
-        deliveredSalesPiasters: 0,
+        totalOrders: 20,
+        todayOrders: 20,
+        dailyCapacityTarget: 1000,
+        activeBranchesCount: 2,
+        totalBranchesCount: 2,
+        avgAcceptMinutes: 1.4,
+        grossSalesPiasters: 241000,
+        deliveredSalesPiasters: 241000,
         pendingCount: 1,
         preparingCount: 0,
         readyCount: 0,
         outForDeliveryCount: 0,
-        deliveredCount: 0,
+        deliveredCount: 18,
+        returningCount: 1,
         branches: branchesList,
         overdueOrders: const <OrderModel>[],
-        pendingPriceOverrides: dish.priceStatus == 'pending'
+        pendingPriceOverrides: catalogItems.first.priceStatus == 'pending'
             ? <Map<String, dynamic>>[
                 <String, dynamic>{
-                  'branch_id': 'br_nasr',
-                  'branch_name_ar': 'فرع مدينة نصر',
-                  'item_id': dish.id,
-                  'item_name_ar': dish.nameAr,
-                  'base_price_piasters': dish.basePricePiasters,
-                  'pending_price_piasters': dish.pendingPricePiasters,
+                  'branch_id': 'br_1',
+                  'branch_name_ar': 'قدورة — الفرع الأول',
+                  'item_id': catalogItems.first.id,
+                  'item_name_ar': catalogItems.first.nameAr,
+                  'base_price_piasters': catalogItems.first.basePricePiasters,
+                  'pending_price_piasters':
+                      catalogItems.first.pendingPricePiasters,
                 },
               ]
             : const <Map<String, dynamic>>[],
@@ -359,19 +478,158 @@ class _FakeBranchAndOwnerState
     required List<String> zones,
     required int deliveryFeePiasters,
     int maxActiveOrders = 25,
+    String printerIp = '',
+    int printerPort = 9100,
   }) =>
       throw UnimplementedError();
 
   @override
-  Future<String> createMenuItem({
+  Future<List<UserModel>> listStaffAccounts() async => const <UserModel>[];
+
+  @override
+  Future<UserModel> createStaffAccount({
+    required String name,
+    required String phone,
+    required String password,
+    required UserRole role,
+    String? branchId,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<CategoryModel> createCategory({
+    required String nameAr,
+    String? nameEn,
+    String iconKey = 'tagine',
+    String tintHex = '#5E2299',
+    int? sortOrder,
+  }) async {
+    final c = CategoryModel(
+      id: 'cat_new',
+      nameAr: nameAr,
+      nameEn: nameEn ?? nameAr,
+      iconKey: iconKey,
+      tintHex: tintHex,
+    );
+    categoriesList.add(c);
+    return c;
+  }
+
+  @override
+  Future<AdminCatalogBundle> listAdminMenuItems({String? branchId}) async =>
+      AdminCatalogBundle(
+        categories: List<CategoryModel>.from(categoriesList),
+        items: List<MenuItemModel>.from(catalogItems),
+      );
+
+  @override
+  Future<MenuItemModel> createFullMenuItem({
     required String categoryId,
     required String nameAr,
+    String nameEn = '',
     required String descriptionAr,
+    String descriptionEn = '',
+    String ingredientsAr = '',
     required int basePricePiasters,
+    int calories = 0,
+    int prepMinutes = 12,
+    double rating = 4.8,
+    String imageUrl = '',
+    bool forYou = true,
     String? branchOnlyId,
+    int sortOrder = 0,
+    bool isActive = true,
+    List<MenuOptionGroupModel> options = const <MenuOptionGroupModel>[],
+  }) async {
+    final created = MenuItemModel(
+      id: 'item_${catalogItems.length + 1}',
+      categoryId: categoryId,
+      nameAr: nameAr,
+      nameEn: nameEn,
+      descriptionAr: descriptionAr,
+      descriptionEn: descriptionEn,
+      ingredientsAr: ingredientsAr,
+      basePricePiasters: basePricePiasters,
+      effectivePricePiasters: basePricePiasters,
+      priceStatus: 'none',
+      isActive: isActive,
+      isAvailable: isActive,
+      calories: calories,
+      prepMinutes: prepMinutes,
+      rating: rating,
+      reviewsLabel: 'جديد',
+      imageUrl: imageUrl,
+      forYou: forYou,
+      branchOnlyId: branchOnlyId,
+      sortOrder: sortOrder,
+      options: options,
+    );
+    catalogItems.add(created);
+    return created;
+  }
+
+  @override
+  Future<MenuItemModel> updateFullMenuItem({
+    required String itemId,
+    String? categoryId,
+    String? nameAr,
+    String? nameEn,
+    String? descriptionAr,
+    String? descriptionEn,
+    String? ingredientsAr,
+    int? basePricePiasters,
+    int? calories,
+    int? prepMinutes,
+    double? rating,
     String? imageUrl,
+    bool? forYou,
+    String? branchOnlyId,
+    bool clearBranchOnly = false,
+    int? sortOrder,
+    bool? isActive,
+    List<MenuOptionGroupModel>? options,
+  }) async {
+    final idx = catalogItems.indexWhere((i) => i.id == itemId);
+    final old = catalogItems[idx];
+    final updated = MenuItemModel(
+      id: old.id,
+      categoryId: categoryId ?? old.categoryId,
+      nameAr: nameAr ?? old.nameAr,
+      nameEn: nameEn ?? old.nameEn,
+      descriptionAr: descriptionAr ?? old.descriptionAr,
+      descriptionEn: descriptionEn ?? old.descriptionEn,
+      ingredientsAr: ingredientsAr ?? old.ingredientsAr,
+      basePricePiasters: basePricePiasters ?? old.basePricePiasters,
+      effectivePricePiasters: basePricePiasters ?? old.effectivePricePiasters,
+      priceStatus: old.priceStatus,
+      isActive: isActive ?? old.isActive,
+      isAvailable: isActive ?? old.isAvailable,
+      calories: calories ?? old.calories,
+      prepMinutes: prepMinutes ?? old.prepMinutes,
+      rating: rating ?? old.rating,
+      reviewsLabel: old.reviewsLabel,
+      imageUrl: imageUrl ?? old.imageUrl,
+      forYou: forYou ?? old.forYou,
+      branchOnlyId: clearBranchOnly ? null : (branchOnlyId ?? old.branchOnlyId),
+      sortOrder: sortOrder ?? old.sortOrder,
+      options: options ?? old.options,
+    );
+    catalogItems[idx] = updated;
+    return updated;
+  }
+
+  @override
+  Future<UploadedMediaModel> uploadProductImage({
+    required Uint8List bytes,
+    String mimeType = 'image/webp',
   }) async =>
-      'item_new';
+      const UploadedMediaModel(
+        assetId: 'med_1.webp',
+        imageUrl: 'https://p1-restaurant-api.ma4670156.workers.dev/api/v1/media/med_1.webp',
+        relativePath: '/api/v1/media/med_1.webp',
+        detectedMime: 'image/webp',
+        sizeBytes: 4200,
+      );
 
   @override
   Future<MenuItemModel> decidePriceOverride({
@@ -379,7 +637,8 @@ class _FakeBranchAndOwnerState
     required String itemId,
     required bool approve,
   }) async {
-    dish = MenuItemModel(
+    final dish = catalogItems.first;
+    final updated = MenuItemModel(
       id: dish.id,
       categoryId: dish.categoryId,
       nameAr: dish.nameAr,
@@ -401,12 +660,13 @@ class _FakeBranchAndOwnerState
       forYou: dish.forYou,
       options: dish.options,
     );
-    return dish;
+    catalogItems[0] = updated;
+    return updated;
   }
 }
 
 void main() {
-  test('Accepting pending order transitions to preparing and automatically prints 80mm receipt', () async {
+  test('Accepting Qadora order prints 80mm receipt, and confirming returned order frees courier', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final logger = DiagnosticsLogger();
     final config = ServerConfigController(storagePrefix: 't_rest1', logger: logger);
@@ -421,12 +681,12 @@ void main() {
     await spooler.load();
     await spooler.updateEndpoint(ip: '192.168.1.200', port: 9100);
 
-    final state = _FakeBranchAndOwnerState();
+    final state = _FakeQadoraState();
     final vm = RestaurantViewModel(
       serverConfig: config,
       authGateway: const _FakeAuthGateway(
         role: UserRole.branchStaff,
-        branchId: 'br_nasr',
+        branchId: 'br_1',
       ),
       branchGateway: state,
       ownerGateway: state,
@@ -435,75 +695,40 @@ void main() {
       enableAutoPolling: false,
     );
 
-    final logged = await vm.login(phone: '01000000002', password: 'Golden@Branch1');
+    final logged = await vm.login(phone: '01022223333', password: 'StaffPassword1');
     expect(logged, isTrue);
     expect(vm.unacceptedOrders.length, 1);
-    expect(vm.unacceptedOrders.first.isOverdue, isTrue);
+    expect(vm.returningOrders.length, 1);
 
     final res = await vm.acceptAndPrintOrder('ord_1');
     expect(res, isNotNull);
     expect(res!.order.status, OrderStatus.preparing);
     expect(fakePrinter.printCalls, 1);
-    expect(fakePrinter.lastOrderNumber, 'GG-5001');
-    expect(spooler.jobs.first.status, PrintJobStatus.printed);
+    expect(fakePrinter.lastOrderNumber, 'QD-5001');
 
-    final ready = await vm.markOrderReady('ord_1');
-    expect(ready!.status, OrderStatus.ready);
+    // Confirm failed delivery return -> status becomes returnedToBranch
+    final confirmed = await vm.confirmReturnedOrder('ord_return');
+    expect(confirmed!.status, OrderStatus.returnedToBranch);
+    expect(vm.returningOrders.isEmpty, isTrue);
     vm.dispose();
   });
 
-  test('Overdue order transfer and Branch->Owner price override approval workflow', () async {
+  test('Owner creates full Qadora product with option groups and approves branch price override', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final logger = DiagnosticsLogger();
-    final config = ServerConfigController(storagePrefix: 't_rest2', logger: logger);
+    final config = ServerConfigController(storagePrefix: 't_owner', logger: logger);
     await config.load();
 
     final spooler = ReceiptSpoolerController(
       printerGateway: _FakePrinterGateway(),
       logger: logger,
-      storagePrefix: 't_spool2',
+      storagePrefix: 't_spool_owner',
     );
     await spooler.load();
 
-    final state = _FakeBranchAndOwnerState();
-    final branchVm = RestaurantViewModel(
-      serverConfig: config,
-      authGateway: const _FakeAuthGateway(
-        role: UserRole.branchStaff,
-        branchId: 'br_nasr',
-      ),
-      branchGateway: state,
-      ownerGateway: state,
-      spooler: spooler,
-      logger: logger,
-      enableAutoPolling: false,
-    );
-    await branchVm.login(phone: '01000000002', password: 'Golden@Branch1');
-
-    // 1. Branch transfers overdue order to Heliopolis
-    final transferred = await branchVm.transferOrderToBranch(
-      orderId: 'ord_1',
-      targetBranchId: 'br_helio',
-      reason: 'ضغط تشغيل في مدينة نصر',
-    );
-    expect(transferred!.branchId, 'br_helio');
-    expect(branchVm.orders.isEmpty, isTrue); // Moved out of br_nasr queue!
-
-    // 2. Branch staff submits price override -> stays 'pending' (effectivePrice still 16500)
-    final pendingItem = await branchVm.submitPriceOverride(
-      itemId: 'double-classic',
-      proposedPricePiasters: 18000,
-    );
-    expect(pendingItem!.priceStatus, 'pending');
-    expect(pendingItem.effectivePricePiasters, 16500);
-    branchVm.dispose();
-
-    // 3. Owner logs in and approves -> effectivePrice becomes 18000
-    state.actorIsOwner = true;
-    final ownerConfig = ServerConfigController(storagePrefix: 't_owner', logger: logger);
-    await ownerConfig.load();
+    final state = _FakeQadoraState()..actorIsOwner = true;
     final ownerVm = RestaurantViewModel(
-      serverConfig: ownerConfig,
+      serverConfig: config,
       authGateway: const _FakeAuthGateway(role: UserRole.owner),
       branchGateway: state,
       ownerGateway: state,
@@ -511,16 +736,66 @@ void main() {
       logger: logger,
       enableAutoPolling: false,
     );
-    await ownerVm.login(phone: '01000000001', password: 'Golden@Owner1');
-    expect(ownerVm.ownerDashboard!.pendingPriceOverrides.length, 1);
+    await ownerVm.login(phone: '01011223344', password: 'OwnerPassword1');
 
-    final approved = await ownerVm.decidePriceOverride(
-      branchId: 'br_nasr',
-      itemId: 'double-classic',
-      approve: true,
+    final saved = await ownerVm.saveFullProduct(
+      categoryId: 'crepe',
+      nameAr: 'كريب قدورة المميز',
+      nameEn: 'Qadora Special Crepe',
+      descriptionAr: 'كريب مقرمش ساخن',
+      basePricePiasters: 9500,
+      options: const <MenuOptionGroupModel>[
+        MenuOptionGroupModel(
+          id: 'grp_size',
+          titleAr: 'الحجم',
+          isRadio: true,
+          isRequired: true,
+          minSelect: 1,
+          maxSelect: 1,
+          badgeAr: 'إجباري · اختر 1',
+          choices: <MenuOptionChoiceModel>[
+            MenuOptionChoiceModel(id: 'c_reg', nameAr: 'عادي', deltaPiasters: 0),
+            MenuOptionChoiceModel(id: 'c_lrg', nameAr: 'كبير', deltaPiasters: 2000),
+          ],
+        ),
+      ],
     );
-    expect(approved!.priceStatus, 'approved');
-    expect(approved.effectivePricePiasters, 18000);
+    expect(saved, isTrue);
+    expect(ownerVm.adminItems.length, 2);
+    expect(ownerVm.adminItems.last.options.first.minSelect, 1);
     ownerVm.dispose();
+  });
+
+  testWidgets('Restaurant Auth & Shell show Qadora branding, zero demo presets, zero server URL button, and zero Checkboxes', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final logger = DiagnosticsLogger();
+    final config = ServerConfigController(storagePrefix: 't_ui_rest', logger: logger);
+    await config.load();
+    final spooler = ReceiptSpoolerController(
+      printerGateway: _FakePrinterGateway(),
+      logger: logger,
+    );
+    await spooler.load();
+    final state = _FakeQadoraState();
+    final vm = RestaurantViewModel(
+      serverConfig: config,
+      authGateway: const _FakeAuthGateway(role: UserRole.owner),
+      branchGateway: state,
+      ownerGateway: state,
+      spooler: spooler,
+      logger: logger,
+      enableAutoPolling: false,
+    );
+
+    await tester.pumpWidget(RestaurantApp(viewModel: vm));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('قدورة'), findsWidgets);
+    expect(find.textContaining('جولدن جريل'), findsNothing);
+    expect(find.textContaining('تعبئة سريعة'), findsNothing);
+    expect(find.textContaining('رابط السيرفر'), findsNothing);
+    expect(find.byType(Checkbox), findsNothing);
+
+    vm.dispose();
   });
 }

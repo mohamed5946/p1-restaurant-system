@@ -35,7 +35,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
         SnackBar(
           content: Text(
             P1Formatters.toWesternDigits(
-              'تم استلام الطلب ${order.orderNumber} — توجه للعميل الآن',
+              'تم استلام الطلب #${order.orderNumber} — توجه للعميل الآن',
             ),
           ),
         ),
@@ -51,8 +51,8 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
     final orders = vm.readyOrders;
 
     return RefreshIndicator(
-      color: CourierPalette.forestInk,
-      backgroundColor: CourierPalette.limeVolt,
+      color: CourierPalette.royalPurple,
+      backgroundColor: Colors.white,
       onRefresh: () => vm.refreshOrdersOnly(silent: false),
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -63,14 +63,14 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Top Duty Header Card
+                  // Top Qadora Duty Header Card
                   Container(
                     padding: const EdgeInsets.all(18),
                     decoration: BoxDecoration(
                       gradient: const LinearGradient(
                         colors: <Color>[
-                          CourierPalette.forestInk,
-                          CourierPalette.forestMid,
+                          CourierPalette.royalPurple,
+                          CourierPalette.deepPurple,
                         ],
                         begin: AlignmentDirectional.topStart,
                         end: AlignmentDirectional.bottomEnd,
@@ -78,8 +78,8 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                       borderRadius: BorderRadius.circular(24),
                       boxShadow: [
                         BoxShadow(
-                          color: CourierPalette.forestInk.withValues(
-                            alpha: 0.18,
+                          color: CourierPalette.royalPurple.withValues(
+                            alpha: 0.2,
                           ),
                           blurRadius: 18,
                           offset: const Offset(0, 8),
@@ -92,36 +92,23 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                color: CourierPalette.limeVolt,
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: const Icon(
-                                Icons.sports_motorsports_rounded,
-                                color: CourierPalette.limeInk,
-                                size: 24,
-                              ),
-                            ),
+                            const QadoraBrandMark(size: 44),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   const Text(
-                                    'كابتن التوصيل',
+                                    'كابتن توصيل قدورة',
                                     style: TextStyle(
-                                      color: Color(0xFFC5D5B5),
+                                      color: Color(0xFFDCD3EE),
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
                                   const SizedBox(height: 2),
-                                  // Full courier name — never truncated!
                                   Text(
-                                    user?.name ?? 'كابتن جولدن جريل',
+                                    user?.name ?? 'كابتن قدورة',
                                     softWrap: true,
                                     style: const TextStyle(
                                       color: Colors.white,
@@ -137,7 +124,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                               key: const ValueKey<String>(
                                 'courier_gps_refresh_btn',
                               ),
-                              tooltip: 'تحديث الموقع عبر GPS',
+                              tooltip: 'تحديث الموقع عبر GPS لترتيب الفروع الأقرب',
                               onPressed: vm.isGpsBusy
                                   ? null
                                   : () => vm.refreshGpsAndOrders(),
@@ -145,7 +132,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                 backgroundColor: Colors.white.withValues(
                                   alpha: 0.14,
                                 ),
-                                foregroundColor: CourierPalette.limeVolt,
+                                foregroundColor: CourierPalette.gold,
                               ),
                               icon: vm.isGpsBusy
                                   ? const SizedBox(
@@ -153,7 +140,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                       height: 18,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2.1,
-                                        color: CourierPalette.limeVolt,
+                                        color: CourierPalette.gold,
                                       ),
                                     )
                                   : const Icon(Icons.my_location_rounded),
@@ -169,23 +156,23 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                             vertical: 10,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.10),
+                            color: Colors.white.withValues(alpha: 0.11),
                             borderRadius: BorderRadius.circular(16),
                             border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.14),
+                              color: Colors.white.withValues(alpha: 0.15),
                             ),
                           ),
                           child: Row(
                             children: [
                               const Icon(
                                 Icons.sensors_rounded,
-                                color: CourierPalette.limeVolt,
+                                color: CourierPalette.gold,
                                 size: 20,
                               ),
                               const SizedBox(width: 10),
                               const Expanded(
                                 child: Text(
-                                  'استقبال الطلبات الجاهزة',
+                                  'الاستعداد لاستقبال الطلبات الجاهزة',
                                   style: TextStyle(
                                     color: Colors.white,
                                     fontSize: 13.5,
@@ -198,7 +185,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                   'courier_online_toggle',
                                 ),
                                 value: vm.isOnline,
-                                semanticLabel: 'استقبال الطلبات الجاهزة',
+                                semanticLabel: 'الاستعداد لاستقبال الطلبات',
                                 onChanged: vm.isPresenceBusy
                                     ? null
                                     : (next) => vm.toggleOnlinePresence(next),
@@ -216,7 +203,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                               const Icon(
                                 Icons.place_outlined,
                                 size: 15,
-                                color: Color(0xFFC5D5B5),
+                                color: CourierPalette.gold,
                               ),
                               const SizedBox(width: 5),
                               Expanded(
@@ -226,7 +213,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                         'الإحداثيات الحالية: ${vm.currentLat!.toStringAsFixed(4)}, ${vm.currentLng!.toStringAsFixed(4)}',
                                   ),
                                   style: const TextStyle(
-                                    color: Color(0xFFD5E2C8),
+                                    color: Color(0xFFE0D7F2),
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -239,7 +226,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                     ),
                   ),
 
-                  // Active Order Warning Banner (strict single-active-order enforcement)
+                  // Active Order / Returning Order Blocking Banner
                   if (activeOrder != null) ...[
                     const SizedBox(height: 12),
                     Container(
@@ -248,10 +235,17 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                       ),
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: CourierPalette.amberWash,
+                        color:
+                            activeOrder.status == OrderStatus.returningToBranch
+                                ? CourierPalette.dangerWash
+                                : CourierPalette.goldWash,
                         borderRadius: BorderRadius.circular(18),
                         border: Border.all(
-                          color: CourierPalette.amberWarn,
+                          color:
+                              activeOrder.status ==
+                                      OrderStatus.returningToBranch
+                                  ? CourierPalette.dangerRed
+                                  : CourierPalette.goldOrange,
                           width: 1.5,
                         ),
                       ),
@@ -260,20 +254,34 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                         children: [
                           Row(
                             children: [
-                              const Icon(
-                                Icons.warning_amber_rounded,
-                                color: CourierPalette.amberWarn,
+                              Icon(
+                                activeOrder.status ==
+                                        OrderStatus.returningToBranch
+                                    ? Icons.assignment_return_rounded
+                                    : Icons.warning_amber_rounded,
+                                color: activeOrder.status ==
+                                        OrderStatus.returningToBranch
+                                    ? CourierPalette.dangerRed
+                                    : CourierPalette.goldInk,
                                 size: 22,
                               ),
                               const SizedBox(width: 9),
                               Expanded(
                                 child: Text(
-                                  P1Formatters.toWesternDigits(
-                                    'لديك طلب نشط حاليًا — سلّمه أولًا لاستلام طلب جديد (${activeOrder.orderNumber})',
-                                  ),
-                                  style: const TextStyle(
-                                    color: CourierPalette.amberInk,
-                                    fontSize: 13,
+                                  activeOrder.status ==
+                                          OrderStatus.returningToBranch
+                                      ? P1Formatters.toWesternDigits(
+                                          'لديك طلب مرتجع للفرع (#${activeOrder.orderNumber}) — لا يمكنك استلام طلب جديد حتى يؤكد الفرع استلام المرتجع',
+                                        )
+                                      : P1Formatters.toWesternDigits(
+                                          'لديك توصيلة نشطة حاليًا (#${activeOrder.orderNumber}) — أنهِها أولًا لاستلام طلب جديد',
+                                        ),
+                                  style: TextStyle(
+                                    color: activeOrder.status ==
+                                            OrderStatus.returningToBranch
+                                        ? CourierPalette.dangerInk
+                                        : CourierPalette.goldInk,
+                                    fontSize: 12.8,
                                     fontWeight: FontWeight.w800,
                                     height: 1.35,
                                   ),
@@ -290,8 +298,8 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                               ),
                               onPressed: () => vm.setTab(1),
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: CourierPalette.forestInk,
-                                foregroundColor: CourierPalette.limeVolt,
+                                backgroundColor: CourierPalette.royalPurple,
+                                foregroundColor: Colors.white,
                                 elevation: 0,
                                 shape: const StadiumBorder(),
                               ),
@@ -300,7 +308,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                 size: 17,
                               ),
                               label: const Text(
-                                'الانتقال للتوصيل الحالي',
+                                'الانتقال للتوصيلة الحالية',
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w800,
@@ -391,12 +399,27 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
             ),
           ),
 
-          if (vm.isLoadingOrders && orders.isEmpty)
+          if (!vm.isOnline)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 96),
+                child: GuidedEmptyState(
+                  icon: Icons.pause_circle_outline_rounded,
+                  titleAr: 'وضع الاستعداد متوقف حاليًا',
+                  subtitleAr:
+                      'فعّل مفتاح الاستعداد بالأعلى ليسمح لك السيرفر بعرض واستلام الطلبات الجاهزة من فروع قدورة.',
+                  actionLabelAr: 'تفعيل الاستعداد الآن',
+                  onAction: () => vm.toggleOnlinePresence(true),
+                ),
+              ),
+            )
+          else if (vm.isLoadingOrders && orders.isEmpty)
             const SliverFillRemaining(
               hasScrollBody: false,
               child: Center(
                 child: CircularProgressIndicator(
-                  color: CourierPalette.forestInk,
+                  color: CourierPalette.royalPurple,
                 ),
               ),
             )
@@ -409,7 +432,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                   icon: Icons.inventory_2_outlined,
                   titleAr: 'لا توجد طلبات جاهزة على الكاونتر الآن',
                   subtitleAr:
-                      'بمجرد أن يجهز أحد فروع جولدن جريل طلبًا جديدًا سيظهر هنا فورًا مرتبًا حسب قربك من الفرع.',
+                      'بمجرد تجهيز أحد فروع قدورة لطلب جديد سيظهر هنا فورًا مرتبًا حسب قربك من الفرع.',
                   actionLabelAr: 'تحديث الطلبات الجاهزة',
                   onAction: () => vm.refreshOrdersOnly(silent: false),
                 ),
@@ -437,7 +460,6 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          // Top row: Order Number + Pickup Distance + COD Compact Money
                           Row(
                             children: [
                               Container(
@@ -446,15 +468,15 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                   vertical: 5,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: CourierPalette.forestInk,
+                                  color: CourierPalette.royalPurple,
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 child: Text(
                                   P1Formatters.toWesternDigits(
-                                    order.orderNumber,
+                                    '#${order.orderNumber}',
                                   ),
                                   style: const TextStyle(
-                                    color: CourierPalette.limeVolt,
+                                    color: CourierPalette.gold,
                                     fontSize: 13,
                                     fontWeight: FontWeight.w900,
                                   ),
@@ -467,7 +489,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                   vertical: 5,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: CourierPalette.limeWash,
+                                  color: CourierPalette.purpleWash,
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 child: Row(
@@ -476,7 +498,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                     const Icon(
                                       Icons.near_me_rounded,
                                       size: 13.5,
-                                      color: CourierPalette.forestInk,
+                                      color: CourierPalette.royalPurple,
                                     ),
                                     const SizedBox(width: 4),
                                     Text(
@@ -484,7 +506,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                         '${distKm.toStringAsFixed(1)} كم',
                                       ),
                                       style: const TextStyle(
-                                        color: CourierPalette.forestInk,
+                                        color: CourierPalette.royalPurple,
                                         fontSize: 12,
                                         fontWeight: FontWeight.w800,
                                       ),
@@ -497,7 +519,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
                                   const Text(
-                                    'تحصيل نقدي',
+                                    'تحصيل COD',
                                     style: TextStyle(
                                       fontSize: 10.5,
                                       color: CourierPalette.mutedInk,
@@ -505,13 +527,13 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                     ),
                                   ),
                                   Text(
-                                    P1Formatters.formatMoneyCompactPiasters(
+                                    P1Formatters.formatMoneyFullPiasters(
                                       order.totalPiasters,
                                     ),
                                     style: const TextStyle(
-                                      fontSize: 15.5,
+                                      fontSize: 15,
                                       fontWeight: FontWeight.w900,
-                                      color: CourierPalette.mossGreen,
+                                      color: CourierPalette.royalPurple,
                                     ),
                                   ),
                                 ],
@@ -527,7 +549,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                               const Icon(
                                 Icons.storefront_rounded,
                                 size: 20,
-                                color: CourierPalette.forestInk,
+                                color: CourierPalette.royalPurple,
                               ),
                               const SizedBox(width: 9),
                               Expanded(
@@ -539,7 +561,7 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                       softWrap: true,
                                       style: const TextStyle(
                                         fontSize: 14.5,
-                                        fontWeight: FontWeight.w800,
+                                        fontWeight: FontWeight.w900,
                                         color: CourierPalette.bodyInk,
                                       ),
                                     ),
@@ -566,18 +588,18 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                             ),
                           ),
 
-                          // Destination Area & Item Count
+                          // Destination Area & Items preview
                           Row(
                             children: [
                               const Icon(
                                 Icons.location_on_outlined,
                                 size: 19,
-                                color: CourierPalette.mossGreen,
+                                color: CourierPalette.goldOrange,
                               ),
                               const SizedBox(width: 7),
                               Expanded(
                                 child: Text(
-                                  'الوجهة: ${order.deliveryArea}',
+                                  'الوجهة: ${order.deliveryArea.isNotEmpty ? order.deliveryArea : order.deliveryStreet}',
                                   softWrap: true,
                                   style: const TextStyle(
                                     fontSize: 13,
@@ -611,9 +633,25 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                               ),
                             ],
                           ),
+                          if (order.items.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              P1Formatters.toWesternDigits(
+                                order.items
+                                    .map((i) => '${i.qty}× ${i.nameAr}')
+                                    .join(' · '),
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11.8,
+                                color: CourierPalette.mutedInk,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 14),
 
-                          // Large ergonomic Pickup Button
+                          // Golden Pickup Button
                           SizedBox(
                             height: 48,
                             child: ElevatedButton.icon(
@@ -627,13 +665,13 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                   ? null
                                   : () => _handlePickup(context, order),
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: CourierPalette.limeVolt,
-                                foregroundColor: CourierPalette.limeInk,
+                                backgroundColor: CourierPalette.gold,
+                                foregroundColor: CourierPalette.goldInk,
                                 disabledBackgroundColor: const Color(
-                                  0xFFE4E8DF,
+                                  0xFFE5E1EE,
                                 ),
                                 disabledForegroundColor: const Color(
-                                  0xFF8C9588,
+                                  0xFF938AA5,
                                 ),
                                 elevation: 0,
                                 shape: const StadiumBorder(),
@@ -644,14 +682,14 @@ class _ReadyOrdersTabState extends State<ReadyOrdersTab> {
                                       height: 18,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2.2,
-                                        color: CourierPalette.limeInk,
+                                        color: CourierPalette.goldInk,
                                       ),
                                     )
                                   : const Icon(Icons.hail_rounded),
                               label: Text(
                                 isPickingThis
                                     ? 'جارٍ تثبيت الاستلام...'
-                                    : 'استلام الطلب',
+                                    : 'استلام الطلب للتوصيل',
                                 style: const TextStyle(
                                   fontSize: 14.5,
                                   fontWeight: FontWeight.w900,

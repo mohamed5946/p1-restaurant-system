@@ -36,11 +36,13 @@ Future<void> main() async {
   );
   final authGateway = RemoteAuthGateway(httpClient);
   final customerGateway = RemoteCustomerGateway(httpClient);
+  final eventsGateway = RemoteRealtimeEventsGateway(httpClient);
 
   final viewModel = CustomerViewModel(
     config: config,
     authGateway: authGateway,
     customerGateway: customerGateway,
+    eventsGateway: eventsGateway,
     logger: logger,
   );
 
@@ -79,14 +81,15 @@ class _CustomerFoodieAppState extends State<CustomerFoodieApp> {
         animation: Listenable.merge(<Listenable>[vm, vm.config]),
         builder: (context, _) {
           return MaterialApp(
-            title: 'جولدن جريل — Foodie Delivery',
+            title: 'قدورة — طلبات التوصيل',
             debugShowCheckedModeBanner: false,
             theme: ThemeData(
               useMaterial3: true,
               scaffoldBackgroundColor: FoodieColors.bg,
               colorScheme: ColorScheme.fromSeed(
-                seedColor: FoodieColors.lime,
-                primary: FoodieColors.oliveTop,
+                seedColor: FoodieColors.royalPurple,
+                primary: FoodieColors.royalPurple,
+                secondary: FoodieColors.gold,
               ),
             ),
             builder: (context, child) {
@@ -97,9 +100,9 @@ class _CustomerFoodieAppState extends State<CustomerFoodieApp> {
             },
             home: !vm.bootstrapped
                 ? const Scaffold(
-                    backgroundColor: FoodieColors.oliveBottom,
+                    backgroundColor: FoodieColors.deepPurple,
                     body: Center(
-                      child: CircularProgressIndicator(color: FoodieColors.lime),
+                      child: CircularProgressIndicator(color: FoodieColors.gold),
                     ),
                   )
                 : (vm.isLoggedIn
@@ -135,6 +138,7 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
       HomeTab(
         onOpenOffersTab: () => _switchTab(3),
         onOpenOrdersTab: () => _switchTab(1),
+        onOpenCartTab: () => _switchTab(2),
       ),
       OrdersTab(onBrowseMenu: () => _switchTab(0)),
       CartCheckoutPage(
@@ -156,9 +160,9 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
       bottomNavigationBar: FloatingPillNav(
         currentIndex: _tabIndex,
         onTap: _switchTab,
-        activeColor: FoodieColors.limeText,
-        badgeColor: FoodieColors.lime,
-        badgeTextColor: FoodieColors.limeInk,
+        activeColor: FoodieColors.royalPurple,
+        badgeColor: FoodieColors.gold,
+        badgeTextColor: FoodieColors.goldInk,
         items: <FloatingPillNavItem>[
           const FloatingPillNavItem(
             icon: Icons.home_outlined,

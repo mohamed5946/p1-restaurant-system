@@ -1,7 +1,40 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+val envStoreFile = System.getenv("P1_KEYSTORE_PATH")
+val envStorePassword = System.getenv("P1_KEYSTORE_PASSWORD")
+val envKeyAlias = System.getenv("P1_KEY_ALIAS")
+val envKeyPassword = System.getenv("P1_KEY_PASSWORD")
+
+val resolvedStorePath = (keystoreProperties["storeFile"] as String?) ?: envStoreFile
+val resolvedStorePassword = (keystoreProperties["storePassword"] as String?) ?: envStorePassword
+val resolvedKeyAlias = (keystoreProperties["keyAlias"] as String?) ?: envKeyAlias
+val resolvedKeyPassword = (keystoreProperties["keyPassword"] as String?) ?: envKeyPassword
+
+val hasProductionReleaseKeystore =
+    !resolvedStorePath.isNullOrBlank() &&
+    !resolvedStorePassword.isNullOrBlank() &&
+    !resolvedKeyAlias.isNullOrBlank() &&
+    !resolvedKeyPassword.isNullOrBlank() &&
+    file(resolvedStorePath).exists()
+
+val requireProductionReleaseSigning =
+    System.getenv("QADORA_REQUIRE_RELEASE_SIGNING") == "true"
+if (requireProductionReleaseSigning && !hasProductionReleaseKeystore) {
+    throw GradleException(
+        "Production release signing keystore is required; refusing to publish a debug-signed APK."
+    )
 }
 
 android {
@@ -15,25 +48,32 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.mohamed.p1_customer"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasProductionReleaseKeystore) {
+            create("release") {
+                storeFile = file(resolvedStorePath!!)
+                storePassword = resolvedStorePassword
+                keyAlias = resolvedKeyAlias
+                keyPassword = resolvedKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasProductionReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                println("[Qadora Signing] Production keystore not provided; falling back to debug signing for verification build.")
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

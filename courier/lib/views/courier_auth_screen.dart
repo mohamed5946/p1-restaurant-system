@@ -4,6 +4,9 @@ import 'package:p1_shared/p1_shared.dart';
 import '../theme/courier_palette.dart';
 import '../view_models/courier_view_model.dart';
 
+/// Qadora Courier Authentication Screen:
+/// Royal Purple & Gold identity with [QadoraBrandMark], [P1AnimatedToggle] for "تذكرني",
+/// zero manual server URL button/display, and zero demo account quick-fill chips.
 class CourierAuthScreen extends StatefulWidget {
   final CourierViewModel viewModel;
 
@@ -31,15 +34,6 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
     _phoneCtrl.dispose();
     _passwordCtrl.dispose();
     super.dispose();
-  }
-
-  void _fillDemoCourier() {
-    widget.viewModel.clearAuthError();
-    setState(() {
-      _isRegisterMode = false;
-      _phoneCtrl.text = '01000000004';
-      _passwordCtrl.text = 'Golden@Courier1';
-    });
   }
 
   Future<void> _submit() async {
@@ -80,7 +74,6 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Top Server Cloud URL Bar for Selena
                   Row(
                     children: [
                       Container(
@@ -89,7 +82,7 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                           vertical: 6,
                         ),
                         decoration: BoxDecoration(
-                          color: CourierPalette.forestInk,
+                          color: CourierPalette.royalPurple,
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: const Row(
@@ -97,12 +90,12 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                           children: [
                             Icon(
                               Icons.delivery_dining_rounded,
-                              color: CourierPalette.limeVolt,
+                              color: CourierPalette.gold,
                               size: 17,
                             ),
                             SizedBox(width: 6),
                             Text(
-                              'جولدن جريل · كابتن الدليفري',
+                              'قدورة · برنامج مندوب الدليفري',
                               style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 12,
@@ -113,62 +106,32 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                         ),
                       ),
                       const Spacer(),
-                      Material(
-                        color: Colors.white,
-                        shape: const StadiumBorder(
-                          side: BorderSide(color: CourierPalette.borderSubtle),
+                      IconButton(
+                        tooltip: 'تشخيص الاتصال',
+                        onPressed: () => DiagnosticsViewerScreen.open(
+                          context,
+                          logger: vm.logger,
+                          authGateway: vm.authGateway,
+                          appTitleAr: 'قدورة — برنامج المندوب',
                         ),
-                        child: InkWell(
-                          key: const ValueKey<String>('auth_server_config_btn'),
-                          customBorder: const StadiumBorder(),
-                          onTap: () {
-                            ServerConnectionSheet.show(
-                              context,
-                              config: vm.config,
-                              authGateway: vm.authGateway,
-                              logger: vm.logger,
-                              appTitleAr: 'كابتن الدليفري - جولدن جريل',
-                            );
-                          },
-                          child: const Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 13,
-                              vertical: 8,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.cloud_sync_rounded,
-                                  size: 18,
-                                  color: CourierPalette.forestInk,
-                                ),
-                                SizedBox(width: 6),
-                                Text(
-                                  'السيرفر السحابي',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                    color: CourierPalette.forestInk,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                        icon: const Icon(
+                          Icons.monitor_heart_outlined,
+                          color: CourierPalette.royalPurple,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 14),
 
-                  // Deep Forest Hero Banner
+                  // Qadora Royal Purple Hero Banner with Clean Logo Slot
                   Container(
                     padding: const EdgeInsets.all(22),
                     decoration: BoxDecoration(
                       gradient: const LinearGradient(
                         colors: <Color>[
-                          CourierPalette.forestInk,
-                          CourierPalette.forestMid,
+                          CourierPalette.nightPurple,
+                          CourierPalette.deepPurple,
+                          CourierPalette.royalPurple,
                         ],
                         begin: AlignmentDirectional.topStart,
                         end: AlignmentDirectional.bottomEnd,
@@ -176,69 +139,40 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                       borderRadius: BorderRadius.circular(26),
                       boxShadow: [
                         BoxShadow(
-                          color: CourierPalette.forestInk.withValues(
-                            alpha: 0.22,
+                          color: CourierPalette.royalPurple.withValues(
+                            alpha: 0.24,
                           ),
                           blurRadius: 22,
                           offset: const Offset(0, 10),
                         ),
                       ],
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: const Row(
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 52,
-                              height: 52,
-                              decoration: BoxDecoration(
-                                color: CourierPalette.limeVolt,
-                                borderRadius: BorderRadius.circular(16),
+                        QadoraBrandMark(size: 56),
+                        SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'بوابة مناديب قدورة',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w900,
+                                ),
                               ),
-                              child: const Icon(
-                                Icons.two_wheeler_rounded,
-                                size: 30,
-                                color: CourierPalette.limeInk,
+                              SizedBox(height: 4),
+                              Text(
+                                'استلام طلب واحد نشط، خرائط العميل المثبتة، تسليم بكود 4 أرقام، وتسوية نقدية دقيقة',
+                                style: TextStyle(
+                                  color: Color(0xFFE0D7F2),
+                                  fontSize: 12.2,
+                                  height: 1.4,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 14),
-                            const Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'بوابة مناديب التوصيل',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                                  ),
-                                  SizedBox(height: 3),
-                                  Text(
-                                    'استلام فوري من الفروع، خريطة العميل المثبتة، وتأكيد التسليم بكود 4 أرقام',
-                                    style: TextStyle(
-                                      color: Color(0xFFD5E2C8),
-                                      fontSize: 12.5,
-                                      height: 1.35,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 14),
-                        Directionality(
-                          textDirection: TextDirection.ltr,
-                          child: Text(
-                            vm.config.baseUrl,
-                            style: const TextStyle(
-                              color: CourierPalette.limeVolt,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                            ),
+                            ],
                           ),
                         ),
                       ],
@@ -253,11 +187,10 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // Login / Self-Registration Mode Switcher
                         Container(
                           padding: const EdgeInsets.all(4),
                           decoration: BoxDecoration(
-                            color: CourierPalette.canvasBg,
+                            color: CourierPalette.purpleWash,
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Row(
@@ -299,53 +232,6 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                             ],
                           ),
                         ),
-
-                        if (!_isRegisterMode) ...[
-                          const SizedBox(height: 14),
-                          InkWell(
-                            key: const ValueKey<String>(
-                              'demo_courier_fill_chip',
-                            ),
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: busy ? null : _fillDemoCourier,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: CourierPalette.limeWash,
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: CourierPalette.limeVolt,
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  const Icon(
-                                    Icons.bolt_rounded,
-                                    size: 19,
-                                    color: CourierPalette.forestInk,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      P1Formatters.toWesternDigits(
-                                        'تعبئة سريعة لحساب الكابتن: محمود سعيد (01000000004)',
-                                      ),
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w800,
-                                        color: CourierPalette.forestInk,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-
                         const SizedBox(height: 16),
 
                         if (_isRegisterMode) ...[
@@ -365,7 +251,7 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                             textInputAction: TextInputAction.next,
                             onChanged: (_) => vm.clearAuthError(),
                             decoration: const InputDecoration(
-                              hintText: 'مثال: محمود سعيد عبد الله',
+                              hintText: 'اكتب الاسم الثلاثي للمندوب',
                               prefixIcon: Icon(Icons.badge_outlined),
                             ),
                           ),
@@ -394,7 +280,7 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                             ],
                             onChanged: (_) => vm.clearAuthError(),
                             decoration: const InputDecoration(
-                              hintText: '01000000004',
+                              hintText: '01xxxxxxxxx',
                               prefixIcon: Icon(Icons.phone_android_rounded),
                             ),
                           ),
@@ -460,7 +346,7 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                               const Icon(
                                 Icons.verified_user_outlined,
                                 size: 19,
-                                color: CourierPalette.forestInk,
+                                color: CourierPalette.royalPurple,
                               ),
                               const SizedBox(width: 9),
                               const Expanded(
@@ -532,8 +418,8 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                             key: const ValueKey<String>('courier_auth_submit'),
                             onPressed: busy ? null : _submit,
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: CourierPalette.limeVolt,
-                              foregroundColor: CourierPalette.limeInk,
+                              backgroundColor: CourierPalette.gold,
+                              foregroundColor: CourierPalette.goldInk,
                               elevation: 0,
                               shape: const StadiumBorder(),
                             ),
@@ -543,7 +429,7 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                                     height: 19,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2.3,
-                                      color: CourierPalette.limeInk,
+                                      color: CourierPalette.goldInk,
                                     ),
                                   )
                                 : Icon(
@@ -553,7 +439,7 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                                   ),
                             label: Text(
                               busy
-                                  ? 'جارٍ الاتصال بالسيرفر...'
+                                  ? 'جارٍ التحقق والدخول...'
                                   : (_isRegisterMode
                                         ? 'إنشاء حساب المندوب والبدء'
                                         : 'دخول لحساب الكابتن'),
@@ -599,7 +485,7 @@ class _ModeSegmentButton extends StatelessWidget {
         curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(vertical: 11),
         decoration: BoxDecoration(
-          color: selected ? CourierPalette.forestInk : Colors.transparent,
+          color: selected ? CourierPalette.royalPurple : Colors.transparent,
           borderRadius: BorderRadius.circular(999),
         ),
         alignment: Alignment.center,
@@ -608,7 +494,7 @@ class _ModeSegmentButton extends StatelessWidget {
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w800,
-            color: selected ? CourierPalette.limeVolt : CourierPalette.mutedInk,
+            color: selected ? CourierPalette.gold : CourierPalette.mutedInk,
           ),
         ),
       ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../formatting/p1_formatters.dart';
+import 'qadora_brand.dart';
 
 class FloatingPillNavItem {
   final IconData icon;
@@ -15,13 +16,18 @@ class FloatingPillNavItem {
   });
 }
 
-/// Floating pill bottom navigation bar whose outer rounded corners are 100% transparent
-/// (the scrolling screen content shows through behind the pill when Scaffold.extendBody = true).
+/// Floating pill bottom navigation bar in Qadora Purple & Golden Yellow:
+/// - Outer rounded corners are 100% transparent (`Scaffold.extendBody = true`).
+/// - Deep Purple floating pill bar with soft elevation shadow.
+/// - Active item highlighted as a Golden Yellow capsule with dark readable text (`QadoraPalette.goldInk`).
 class FloatingPillNav extends StatelessWidget {
   final int currentIndex;
   final List<FloatingPillNavItem> items;
   final ValueChanged<int> onTap;
-  final Color activeColor;
+  final Color barBackgroundColor;
+  final Color activePillColor;
+  final Color activeTextColor;
+  final Color inactiveTextColor;
   final Color badgeColor;
   final Color badgeTextColor;
 
@@ -30,9 +36,12 @@ class FloatingPillNav extends StatelessWidget {
     required this.currentIndex,
     required this.items,
     required this.onTap,
-    this.activeColor = const Color(0xFF4F8C12),
-    this.badgeColor = const Color(0xFF9BE03F),
-    this.badgeTextColor = const Color(0xFF172706),
+    this.barBackgroundColor = QadoraPalette.deepPurple,
+    this.activePillColor = QadoraPalette.gold,
+    this.activeTextColor = QadoraPalette.goldInk,
+    this.inactiveTextColor = const Color(0xFFE5DEF2),
+    this.badgeColor = QadoraPalette.gold,
+    this.badgeTextColor = QadoraPalette.goldInk,
   });
 
   @override
@@ -41,17 +50,25 @@ class FloatingPillNav extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset > 0 ? bottomInset + 8 : 14),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          0,
+          16,
+          bottomInset > 0 ? bottomInset + 8 : 14,
+        ),
         child: Container(
-          height: 66,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          height: 64,
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.97),
+            color: barBackgroundColor.withValues(alpha: 0.97),
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: const Color(0xFFE6EAE2), width: 1.2),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.14),
+              width: 1.1,
+            ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.12),
+                color: QadoraPalette.plumDark.withValues(alpha: 0.28),
                 blurRadius: 24,
                 offset: const Offset(0, 10),
               ),
@@ -62,7 +79,7 @@ class FloatingPillNav extends StatelessWidget {
             children: List<Widget>.generate(items.length, (index) {
               final item = items[index];
               final active = index == currentIndex;
-              final fg = active ? activeColor : const Color(0xFF8C948A);
+              final fg = active ? activeTextColor : inactiveTextColor;
               return Expanded(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -72,9 +89,7 @@ class FloatingPillNav extends StatelessWidget {
                     curve: Curves.easeOutCubic,
                     margin: const EdgeInsets.symmetric(horizontal: 2),
                     decoration: BoxDecoration(
-                      color: active
-                          ? activeColor.withValues(alpha: 0.12)
-                          : Colors.transparent,
+                      color: active ? activePillColor : Colors.transparent,
                       borderRadius: BorderRadius.circular(999),
                     ),
                     child: Stack(
@@ -86,7 +101,7 @@ class FloatingPillNav extends StatelessWidget {
                           children: [
                             Icon(
                               active ? (item.activeIcon ?? item.icon) : item.icon,
-                              size: 22,
+                              size: 21,
                               color: fg,
                             ),
                             const SizedBox(height: 2),
@@ -96,7 +111,7 @@ class FloatingPillNav extends StatelessWidget {
                               overflow: TextOverflow.visible,
                               style: TextStyle(
                                 fontSize: 10.5,
-                                fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                                fontWeight: active ? FontWeight.w900 : FontWeight.w700,
                                 color: fg,
                               ),
                             ),
@@ -104,8 +119,8 @@ class FloatingPillNav extends StatelessWidget {
                         ),
                         if (item.badgeCount > 0)
                           Positioned(
-                            top: 3,
-                            right: 10,
+                            top: 2,
+                            right: 8,
                             child: TweenAnimationBuilder<double>(
                               key: ValueKey<int>(item.badgeCount),
                               tween: Tween<double>(begin: 1.32, end: 1.0),
@@ -120,17 +135,24 @@ class FloatingPillNav extends StatelessWidget {
                                 ),
                                 padding: const EdgeInsets.symmetric(horizontal: 5),
                                 decoration: BoxDecoration(
-                                  color: badgeColor,
+                                  color: active
+                                      ? QadoraPalette.royalPurple
+                                      : badgeColor,
                                   borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: Colors.white, width: 1.8),
+                                  border: Border.all(
+                                    color: active
+                                        ? QadoraPalette.gold
+                                        : barBackgroundColor,
+                                    width: 1.5,
+                                  ),
                                 ),
                                 alignment: Alignment.center,
                                 child: Text(
                                   P1Formatters.toWesternDigits('${item.badgeCount}'),
                                   style: TextStyle(
-                                    color: badgeTextColor,
+                                    color: active ? Colors.white : badgeTextColor,
                                     fontSize: 10,
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w900,
                                   ),
                                 ),
                               ),

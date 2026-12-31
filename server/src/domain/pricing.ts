@@ -1,16 +1,12 @@
 import type {
   MenuItemView,
+  MenuOptionGroup,
   PricedOrderLine,
   PricingBreakdown,
   RequestedOrderItem,
   VoucherView,
 } from './types.ts';
 
-/**
- * SOLID Open/Closed Principle (OCP):
- * Each promo discount type implements PromoRule cleanly without sprawling switch blocks.
- * All money math is strictly integer piasters (1 EGP = 100 piasters).
- */
 export interface PromoRule {
   apply(input: {
     readonly subtotalPiasters: number;
@@ -87,6 +83,31 @@ export class PricingValidationError extends Error {
   }
 }
 
+export function normalizeOptionGroupBounds(group: MenuOptionGroup): {
+  readonly minSelect: number;
+  readonly maxSelect: number;
+} {
+  const availableCount = group.choices.filter((c) => c.isAvailable !== false).length;
+  const rawMin =
+    typeof group.minSelect === 'number' && Number.isFinite(group.minSelect)
+      ? Math.max(0, Math.floor(group.minSelect))
+      : group.isRequired
+        ? 1
+        : 0;
+  const effectiveMin = group.isRequired ? Math.max(1, rawMin) : rawMin;
+  const rawMax =
+    typeof group.maxSelect === 'number' && Number.isFinite(group.maxSelect) && group.maxSelect > 0
+      ? Math.floor(group.maxSelect)
+      : group.isRadio
+        ? 1
+        : Math.max(1, group.choices.length);
+  const effectiveMax = Math.max(effectiveMin, group.isRadio ? 1 : rawMax);
+  return {
+    minSelect: availableCount === 0 ? 0 : effectiveMin,
+    maxSelect: effectiveMax,
+  };
+}
+
 export class OrderPricingCalculator {
   private readonly rules: Readonly<Record<VoucherView['discountType'], PromoRule>> = {
     percent: new PercentPromoRule(),
@@ -113,36 +134,70 @@ export class OrderPricingCalculator {
         throw new PricingValidationError(`كمية غير صالحة للصنف ${req.itemId}`);
       }
       const item = params.branchMenuById.get(req.itemId);
-      if (!item) {
+      if (!item || !item.isActive) {
         throw new PricingValidationError(`الصنف ${req.itemId} غير موجود في منيو الفرع المحدد`);
       }
       if (!item.isAvailable) {
-        throw new PricingValidationError(`الصنف «${item.nameAr}» نفد حاليًا في هذا الفرع`);
+        throw new PricingValidationError(`الصنف «${item.nameAr}» غير متاح حاليًا في هذا الفرع`);
+      }
+
+      // Build map of all valid choice IDs across this item's option groups to reject unknown/tampered option IDs
+      const knownChoiceIds = new Set<string>();
+      for (const grp of item.options) {
+        for (const ch of grp.choices) {
+          knownChoiceIds.add(ch.id);
+        }
+      }
+      for (const rawChoiceId of req.selectedOptions) {
+        if (!knownChoiceIds.has(rawChoiceId)) {
+          throw new PricingValidationError(
+            `الخيار "${rawChoiceId}" غير صالح للصنف «${item.nameAr}»`,
+          );
+        }
       }
 
       const selectedSet = new Set(req.selectedOptions);
       let optionsDeltaPiasters = 0;
       const chosenLabels: string[] = [];
-      const chosenSnapshot: Array<{ groupId: string; choiceId: string; nameAr: string; deltaPiasters: number }> = [];
+      const chosenSnapshot: Array<{
+        groupId: string;
+        groupTitleAr: string;
+        choiceId: string;
+        nameAr: string;
+        deltaPiasters: number;
+      }> = [];
 
-      for (const group of item.options) {
-        const matched = group.choices.filter((c) => selectedSet.has(c.id));
-        if (group.isRadio && matched.length > 1) {
-          throw new PricingValidationError(`لا يمكن اختيار أكثر من خيار واحد في «${group.titleAr}»`);
+      const sortedGroups = [...item.options].sort(
+        (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
+      );
+
+      for (const group of sortedGroups) {
+        const sortedChoices = [...group.choices].sort(
+          (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
+        );
+        const matched = sortedChoices.filter((c) => selectedSet.has(c.id));
+
+        for (const choice of matched) {
+          if (choice.isAvailable === false) {
+            throw new PricingValidationError(
+              `الإضافة «${choice.nameAr}» غير متاحة حاليًا في هذا الفرع`,
+            );
+          }
         }
-        if (group.isRequired && matched.length === 0 && group.choices.length > 0) {
-          // Deterministic default to first choice (e.g. regular size with 0 delta) when quick-adding
-          const fallback = group.choices[0];
-          optionsDeltaPiasters += fallback.deltaPiasters;
-          chosenLabels.push(fallback.nameAr);
-          chosenSnapshot.push({
-            groupId: group.id,
-            choiceId: fallback.id,
-            nameAr: fallback.nameAr,
-            deltaPiasters: fallback.deltaPiasters,
-          });
-          continue;
+
+        const bounds = normalizeOptionGroupBounds(group);
+
+        if (matched.length < bounds.minSelect) {
+          throw new PricingValidationError(
+            `يجب اختيار ${bounds.minSelect} على الأقل في «${group.titleAr}» للصنف «${item.nameAr}»`,
+          );
         }
+        if (matched.length > bounds.maxSelect) {
+          throw new PricingValidationError(
+            `الحد الأقصى للاختيار في «${group.titleAr}» هو ${bounds.maxSelect}`,
+          );
+        }
+
         for (const choice of matched) {
           if (!Number.isInteger(choice.deltaPiasters) || choice.deltaPiasters < 0) {
             throw new PricingValidationError('قيمة إضافة غير صالحة');
@@ -151,6 +206,7 @@ export class OrderPricingCalculator {
           chosenLabels.push(choice.nameAr);
           chosenSnapshot.push({
             groupId: group.id,
+            groupTitleAr: group.titleAr,
             choiceId: choice.id,
             nameAr: choice.nameAr,
             deltaPiasters: choice.deltaPiasters,
@@ -165,7 +221,9 @@ export class OrderPricingCalculator {
       lines.push({
         itemId: item.id,
         nameAr: item.nameAr,
-        modsSummaryAr: chosenLabels.length > 0 ? chosenLabels.join(' · ') : 'عادي',
+        imageUrlSnapshot: item.imageUrl,
+        itemNote: (req.itemNote ?? '').trim().slice(0, 200),
+        modsSummaryAr: chosenLabels.length > 0 ? chosenLabels.join(' · ') : 'بدون إضافات',
         optionsSnapshotJson: JSON.stringify(chosenSnapshot),
         unitPricePiasters,
         qty: req.qty,

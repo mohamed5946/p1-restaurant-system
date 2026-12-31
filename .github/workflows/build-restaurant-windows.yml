@@ -1,0 +1,155 @@
+name: Build Restaurant Windows EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'Compiled-in HTTPS Server URL (P1_API_URL)'
+        required: false
+        default: 'https://p1-restaurant-api.ma4670156.workers.dev'
+      publish_release:
+        description: 'Publish Windows Setup EXE to GitHub Release (requires explicit approval)'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      release_tag:
+        description: 'Release tag when publish_release is true'
+        required: false
+        default: 'v1.1.0'
+  push:
+    branches:
+      - main
+      - 'qadora-*'
+    paths:
+      - '.github/workflows/build-restaurant-windows.yml'
+      - 'restaurant/**'
+      - 'shared/**'
+
+permissions:
+  contents: read
+
+env:
+  P1_API_URL: ${{ inputs.api_url || 'https://p1-restaurant-api.ma4670156.workers.dev' }}
+
+jobs:
+  build-windows:
+    name: Build Qadora Restaurant Windows installer
+    runs-on: windows-latest
+    steps:
+      - name: Enforce Complete HTTPS P1_API_URL
+        shell: pwsh
+        run: |
+          $url = "$env:P1_API_URL".Trim()
+          if ([string]::IsNullOrWhiteSpace($url)) {
+            Write-Error "ERROR: P1_API_URL is empty!"
+            exit 1
+          }
+          if ($url -notmatch '^https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(/.*)?$') {
+            Write-Error "ERROR: P1_API_URL must be a complete HTTPS URL! Got: $url"
+            exit 1
+          }
+          if ($url -match '^https://[^.]+\.workers\.dev(/.*)?$') {
+            Write-Error "ERROR: P1_API_URL is missing the Cloudflare account subdomain (.ma4670156.workers.dev)!"
+            exit 1
+          }
+          Write-Host "Validated P1_API_URL shape successfully."
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.2
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: Add Windows platform (preserve lib and pubspec)
+        working-directory: restaurant
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse lib $env:RUNNER_TEMP\lib-backup
+          Copy-Item pubspec.yaml $env:RUNNER_TEMP\pubspec-backup.yaml
+          flutter create --platforms=windows --project-name p1_restaurant .
+          if (Test-Path test\widget_test.dart) { Remove-Item -Force test\widget_test.dart }
+          Remove-Item -Recurse -Force lib
+          Copy-Item -Recurse $env:RUNNER_TEMP\lib-backup lib
+          Copy-Item $env:RUNNER_TEMP\pubspec-backup.yaml pubspec.yaml -Force
+          flutter config --enable-windows-desktop
+
+      - name: Install dependencies
+        working-directory: restaurant
+        run: flutter pub get
+
+      - name: Static analysis
+        working-directory: restaurant
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build Windows release with pinned P1_API_URL
+        working-directory: restaurant
+        shell: pwsh
+        run: |
+          flutter build windows --release --dart-define=P1_API_URL=$env:P1_API_URL
+
+      - name: Package installer with Inno Setup
+        shell: pwsh
+        run: |
+          $releaseDir = "restaurant\build\windows\x64\runner\Release"
+          Get-ChildItem $releaseDir
+          $iss = @"
+          [Setup]
+          AppName=Qadora Restaurant Manager
+          AppVersion=1.1.0
+          AppPublisher=Mohamed El Sayed
+          DefaultDirName={autopf}\Qadora Restaurant Manager
+          DefaultGroupName=Qadora Restaurant Manager
+          OutputDir=installer
+          OutputBaseFilename=Qadora-Restaurant-Setup-1.1.0
+          Compression=lzma2
+          SolidCompression=yes
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          PrivilegesRequired=lowest
+          DisableProgramGroupPage=yes
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
+
+          [Files]
+          Source: "$releaseDir\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+          [Icons]
+          Name: "{group}\Qadora Restaurant Manager"; Filename: "{app}\p1_restaurant.exe"
+          Name: "{autodesktop}\Qadora Restaurant Manager"; Filename: "{app}\p1_restaurant.exe"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\p1_restaurant.exe"; Description: "Launch Qadora Restaurant Manager"; Flags: nowait postinstall skipifsilent
+          "@
+          Set-Content -Path installer.iss -Value $iss -Encoding UTF8
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc installer.iss
+          Get-Item installer\Qadora-Restaurant-Setup-1.1.0.exe | Select-Object Name, Length
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Qadora-Restaurant-Setup-1.1.0
+          path: installer/Qadora-Restaurant-Setup-1.1.0.exe
+
+      - name: Publish installer to GitHub Release (ONLY on explicit publish_release dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == 'true' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ inputs.release_tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v1.1.0" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Qadora System $tag" --notes "Qadora Restaurant System release"
+          }
+          gh release upload $tag installer/Qadora-Restaurant-Setup-1.1.0.exe --clobber

@@ -15,7 +15,9 @@
     "ENVIRONMENT": "production",
     "SLA_ACCEPT_SECONDS": "180",
     "AUTO_TRANSFER_SECONDS": "300",
-    "DEMO_OTP_HINT": "true"
+    "DEMO_OTP_HINT": "false",
+    "ALLOW_DEMO_SEED": "false",
+    "ENFORCE_SENSITIVE_OTP": "true"
   },
   "d1_databases": [
     {
@@ -25,4 +27,11 @@
       "migrations_dir": "migrations"
     }
   ]
+  // Optional Cloudflare R2 binding for product photos (enable after Mohamed approves creating the R2 bucket):
+  // "r2_buckets": [
+  //   {
+  //     "binding": "MEDIA_BUCKET",
+  //     "bucket_name": "qadora-media"
+  //   }
+  // ]
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'qadora_brand.dart';
 
 /// Guided empty state widget with icon, clear explanation, and an actionable CTA button.
 class GuidedEmptyState extends StatelessWidget {
@@ -17,8 +18,8 @@ class GuidedEmptyState extends StatelessWidget {
     required this.subtitleAr,
     required this.actionLabelAr,
     required this.onAction,
-    this.accentColor = const Color(0xFF9BE03F),
-    this.accentInkColor = const Color(0xFF172706),
+    this.accentColor = QadoraPalette.gold,
+    this.accentInkColor = QadoraPalette.goldInk,
   });
 
   @override
@@ -32,11 +33,11 @@ class GuidedEmptyState extends StatelessWidget {
             Container(
               width: 68,
               height: 68,
-              decoration: BoxDecoration(
-                color: accentColor.withValues(alpha: 0.18),
+              decoration: const BoxDecoration(
+                color: QadoraPalette.purpleWash,
                 shape: BoxShape.circle,
               ),
-              child: Icon(icon, size: 32, color: accentInkColor),
+              child: Icon(icon, size: 32, color: QadoraPalette.royalPurple),
             ),
             const SizedBox(height: 14),
             Text(
@@ -45,7 +46,7 @@ class GuidedEmptyState extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 16.5,
                 fontWeight: FontWeight.w800,
-                color: Color(0xFF151912),
+                color: QadoraPalette.titleInk,
               ),
             ),
             const SizedBox(height: 6),
@@ -54,7 +55,7 @@ class GuidedEmptyState extends StatelessWidget {
               textAlign: TextAlign.center,
               style: const TextStyle(
                 fontSize: 13,
-                color: Color(0xFF687066),
+                color: QadoraPalette.mutedInk,
                 height: 1.45,
               ),
             ),

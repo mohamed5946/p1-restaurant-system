@@ -2,15 +2,18 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:p1_shared/p1_shared.dart';
 import '../printer/receipt_printer_gateway.dart';
+import '../services/product_image_service.dart';
 
-/// Central SOLID ViewModel for Branch Staff, Kitchen Tablet, and Restaurant Owner Admin.
-/// Zero direct HTTP calls — communicates exclusively via injected Gateways and Spooler.
+/// Central SOLID ViewModel for Qadora Branch Staff, Kitchen Tablet, and Owner Admin.
+/// Zero direct HTTP calls — communicates exclusively via injected Gateways, Spooler, and Image Service.
 class RestaurantViewModel extends ChangeNotifier {
   final ServerConfigController serverConfig;
   final AuthGateway authGateway;
   final BranchOperationsGateway branchGateway;
   final OwnerAdminGateway ownerGateway;
+  final RealtimeEventsGateway? eventsGateway;
   final ReceiptSpoolerController spooler;
+  final ProductImageService imageService;
   final DiagnosticsLogger logger;
   final bool enableAutoPolling;
   final Duration pollingInterval;
@@ -18,6 +21,8 @@ class RestaurantViewModel extends ChangeNotifier {
   Timer? _pollTimer;
   bool _pollInFlight = false;
   bool _disposed = false;
+  int _lastEventSeq = 0;
+  bool _eventCursorInitialized = false;
 
   bool _isLoggingIn = false;
   bool _rememberMe = true;
@@ -26,7 +31,10 @@ class RestaurantViewModel extends ChangeNotifier {
   int _currentTabIndex = 0;
   bool _isRefreshing = false;
   bool _isLoadingMenu = false;
+  bool _isUploadingImage = false;
+  bool _isSavingProduct = false;
   bool _isSavingBranchSettings = false;
+  bool _requiresOtpPrompt = false;
   String? _bannerErrorAr;
   String? _bannerSuccessAr;
   PrintJobRecord? _latestAcceptedPrintBanner;
@@ -41,13 +49,15 @@ class RestaurantViewModel extends ChangeNotifier {
   final Set<String> _busyOrderIds = <String>{};
 
   BranchMenuBundle? _menuBundle;
+  List<CategoryModel> _adminCategories = const <CategoryModel>[];
+  List<MenuItemModel> _adminItems = const <MenuItemModel>[];
+  List<UserModel> _staffAccounts = const <UserModel>[];
   String? _selectedCategoryId;
   String _menuSearchQuery = '';
   final Set<String> _busyMenuItemIds = <String>{};
 
   OwnerDashboardModel? _ownerDashboard;
   bool _ownerIdentityVerified = false;
-  String? _otpDemoCodeHint;
 
   RestaurantViewModel({
     required this.serverConfig,
@@ -56,9 +66,11 @@ class RestaurantViewModel extends ChangeNotifier {
     required this.ownerGateway,
     required this.spooler,
     required this.logger,
+    this.eventsGateway,
+    ProductImageService? imageService,
     this.enableAutoPolling = true,
-    this.pollingInterval = const Duration(seconds: 7),
-  }) {
+    this.pollingInterval = const Duration(seconds: 6),
+  }) : imageService = imageService ?? DefaultProductImageService() {
     serverConfig.addListener(_onServerConfigChanged);
   }
 
@@ -74,12 +86,22 @@ class RestaurantViewModel extends ChangeNotifier {
   int get currentTabIndex => _currentTabIndex;
   bool get isRefreshing => _isRefreshing;
   bool get isLoadingMenu => _isLoadingMenu;
+  bool get isUploadingImage => _isUploadingImage;
+  bool get isSavingProduct => _isSavingProduct;
   bool get isSavingBranchSettings => _isSavingBranchSettings;
+  bool get requiresOtpPrompt => _requiresOtpPrompt;
   String? get bannerErrorAr => _bannerErrorAr;
   String? get bannerSuccessAr => _bannerSuccessAr;
   PrintJobRecord? get latestAcceptedPrintBanner => _latestAcceptedPrintBanner;
 
   List<BranchModel> get branches => _branches;
+  List<CategoryModel> get adminCategories =>
+      _adminCategories.isNotEmpty
+          ? _adminCategories
+          : (_menuBundle?.categories ?? const <CategoryModel>[]);
+  List<MenuItemModel> get adminItems => _adminItems;
+  List<UserModel> get staffAccounts => _staffAccounts;
+
   String? get selectedOrderBranchScope =>
       isOwner ? _selectedOrderBranchScope : currentUser?.branchId;
 
@@ -129,6 +151,10 @@ class RestaurantViewModel extends ChangeNotifier {
     return pending;
   }
 
+  List<OrderModel> get returningOrders => _orders
+      .where((o) => o.status == OrderStatus.returningToBranch)
+      .toList();
+
   List<OrderModel> get filteredOrders {
     if (_statusFilter == null) {
       return _orders;
@@ -146,6 +172,10 @@ class RestaurantViewModel extends ChangeNotifier {
           return o;
         }
       }
+    }
+    final returning = returningOrders;
+    if (returning.isNotEmpty) {
+      return returning.first;
     }
     final pending = unacceptedOrders;
     if (pending.isNotEmpty) {
@@ -179,21 +209,38 @@ class RestaurantViewModel extends ChangeNotifier {
 
   OwnerDashboardModel? get ownerDashboard => _ownerDashboard;
   bool get ownerIdentityVerified =>
-      _ownerIdentityVerified || (currentUser?.verifiedIdentity == true);
-  String? get otpDemoCodeHint => _otpDemoCodeHint;
+      _ownerIdentityVerified || (currentUser?.isSensitiveSessionActive() == true);
+
+  int get kitchenAlertBadgeCount =>
+      unacceptedOrders.length + returningOrders.length;
 
   int get ownerAlertBadgeCount {
     final dash = _ownerDashboard;
     if (dash == null) {
       return 0;
     }
-    return dash.pendingPriceOverrides.length + dash.overdueOrders.length;
+    return dash.pendingPriceOverrides.length +
+        dash.overdueOrders.length +
+        dash.returningCount;
+  }
+
+  PrintJobRecord? get latestFailedPrintJob {
+    for (final j in spooler.jobs) {
+      if (j.status == PrintJobStatus.failed) {
+        return j;
+      }
+    }
+    return null;
   }
 
   bool isOrderBusy(String orderId) => _busyOrderIds.contains(orderId);
   bool isMenuItemBusy(String itemId) => _busyMenuItemIds.contains(itemId);
 
   Future<void> bootstrap() async {
+    try {
+      _branches = await branchGateway.listBranches();
+    } catch (_) {}
+
     if (!isLoggedIn) {
       _notify();
       return;
@@ -201,6 +248,13 @@ class RestaurantViewModel extends ChangeNotifier {
     _syncBranchDefaultsFromUser();
     await refreshAll(silent: false);
     _startPollingIfEnabled();
+  }
+
+  void clearOtpRequirementFlag() {
+    if (_requiresOtpPrompt) {
+      _requiresOtpPrompt = false;
+      _notify();
+    }
   }
 
   void setRememberMe(bool value) {
@@ -268,14 +322,15 @@ class RestaurantViewModel extends ChangeNotifier {
           session.user.role != UserRole.branchStaff) {
         _isLoggingIn = false;
         _authErrorAr =
-            'هذا التطبيق مخصص لإدارة الفروع ومالك المطعم فقط (${session.user.role.labelAr} غير مسموح)';
+            'هذا التطبيق مخصص لإدارة فروع قدورة والمالك فقط (${session.user.role.labelAr} غير مسموح)';
         _notify();
         return false;
       }
 
       await serverConfig.saveSession(session, persist: _rememberMe);
-      _ownerIdentityVerified = session.user.verifiedIdentity;
+      _ownerIdentityVerified = session.user.isSensitiveSessionActive();
       _currentTabIndex = 0;
+      _eventCursorInitialized = false;
       _syncBranchDefaultsFromUser();
       _isLoggingIn = false;
       _notify();
@@ -296,17 +351,61 @@ class RestaurantViewModel extends ChangeNotifier {
     }
   }
 
+  Future<bool> bootstrapFirstOwner({
+    required String name,
+    required String phone,
+    required String password,
+    required String bootstrapSecret,
+  }) async {
+    final cleanPhone = P1Formatters.toWesternDigits(phone).trim();
+    _isLoggingIn = true;
+    _authErrorAr = null;
+    _notify();
+
+    try {
+      final session = await authGateway.bootstrapFirstOwner(
+        name: name.trim(),
+        phone: cleanPhone,
+        password: password,
+        bootstrapSecret: bootstrapSecret.trim(),
+      );
+      await serverConfig.saveSession(session, persist: true);
+      _ownerIdentityVerified = true;
+      _currentTabIndex = 3;
+      _isLoggingIn = false;
+      _notify();
+
+      await refreshAll(silent: false);
+      _startPollingIfEnabled();
+      return true;
+    } on ApiException catch (e) {
+      _isLoggingIn = false;
+      _authErrorAr = e.messageAr;
+      _notify();
+      return false;
+    } catch (e) {
+      _isLoggingIn = false;
+      _authErrorAr = 'تعذر تهيئة حساب المالك: $e';
+      _notify();
+      return false;
+    }
+  }
+
   Future<void> logout() async {
     _stopPolling();
     _orders = const <OrderModel>[];
     _menuBundle = null;
+    _adminItems = const <MenuItemModel>[];
+    _staffAccounts = const <UserModel>[];
     _ownerDashboard = null;
     _selectedOrderId = null;
     _latestAcceptedPrintBanner = null;
     _bannerErrorAr = null;
     _bannerSuccessAr = null;
     _ownerIdentityVerified = false;
-    _otpDemoCodeHint = null;
+    _requiresOtpPrompt = false;
+    _eventCursorInitialized = false;
+    _lastEventSeq = 0;
     await serverConfig.clearSession();
     _notify();
   }
@@ -373,14 +472,22 @@ class RestaurantViewModel extends ChangeNotifier {
       _mergeOrdersPreservingDetail(fetchedOrders);
 
       if (effectiveManageBranchId != null) {
-        final bundle = await branchGateway.fetchBranchFullMenu(
+        _menuBundle = await branchGateway.fetchBranchFullMenu(
           effectiveManageBranchId!,
         );
-        _menuBundle = bundle;
       }
 
       if (isOwner) {
-        _ownerDashboard = await ownerGateway.fetchDashboard();
+        final results = await Future.wait<Object>(<Future<Object>>[
+          ownerGateway.fetchDashboard(),
+          ownerGateway.listAdminMenuItems(branchId: effectiveManageBranchId),
+          ownerGateway.listStaffAccounts(),
+        ]);
+        _ownerDashboard = results[0] as OwnerDashboardModel;
+        final catalogBundle = results[1] as AdminCatalogBundle;
+        _adminCategories = catalogBundle.categories;
+        _adminItems = catalogBundle.items;
+        _staffAccounts = results[2] as List<UserModel>;
       }
     } on ApiException catch (e) {
       if (!silent) {
@@ -410,7 +517,6 @@ class RestaurantViewModel extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Accepts a pendingAcceptance order -> transitions to preparing -> automatically spools/prints 80mm receipt.
   Future<BranchAcceptResult?> acceptAndPrintOrder(String orderId) async {
     if (_busyOrderIds.contains(orderId)) {
       return null;
@@ -422,48 +528,7 @@ class RestaurantViewModel extends ChangeNotifier {
 
     try {
       final result = await branchGateway.acceptOrder(orderId);
-      final orderWithReceipt = OrderModel(
-        id: result.order.id,
-        orderNumber: result.order.orderNumber,
-        customerId: result.order.customerId,
-        customerName: result.order.customerName,
-        customerPhone: result.order.customerPhone,
-        customerPhoneRedacted: result.order.customerPhoneRedacted,
-        branchId: result.order.branchId,
-        branchNameAr: result.order.branchNameAr,
-        branchAddressAr: result.order.branchAddressAr,
-        branchLat: result.order.branchLat,
-        branchLng: result.order.branchLng,
-        routedAutomatically: result.order.routedAutomatically,
-        routingReason: result.order.routingReason,
-        distanceKm: result.order.distanceKm,
-        pickupDistanceKm: result.order.pickupDistanceKm,
-        etaMinutes: result.order.etaMinutes,
-        deliveryLabel: result.order.deliveryLabel,
-        deliveryStreet: result.order.deliveryStreet,
-        deliveryArea: result.order.deliveryArea,
-        deliveryLat: result.order.deliveryLat,
-        deliveryLng: result.order.deliveryLng,
-        status: result.order.status,
-        subtotalPiasters: result.order.subtotalPiasters,
-        discountPiasters: result.order.discountPiasters,
-        deliveryFeePiasters: result.order.deliveryFeePiasters,
-        totalPiasters: result.order.totalPiasters,
-        voucherCode: result.order.voucherCode,
-        customerNote: result.order.customerNote,
-        deliveryPin: result.order.deliveryPin,
-        courierId: result.order.courierId,
-        courierName: result.order.courierName,
-        courierPhone: result.order.courierPhone,
-        acceptedBy: result.order.acceptedBy,
-        acceptDeadlineAt: result.order.acceptDeadlineAt,
-        isOverdue: result.order.isOverdue,
-        createdAt: result.order.createdAt,
-        deliveredAt: result.order.deliveredAt,
-        items: result.order.items,
-        auditLogs: result.order.auditLogs,
-        receipt: result.receipt,
-      );
+      final orderWithReceipt = _copyOrderWithReceipt(result.order, result.receipt);
       _upsertOrder(orderWithReceipt);
       _selectedOrderId = orderWithReceipt.id;
 
@@ -482,14 +547,23 @@ class RestaurantViewModel extends ChangeNotifier {
         fallbackBranchPort: orderBranch?.printerPort,
       );
       _latestAcceptedPrintBanner = printJob;
-      _bannerSuccessAr = P1Formatters.toWesternDigits(
-        'تم قبول الطلب ${result.order.orderNumber} وبدء التحضير · ${printJob.status.labelAr}',
-      );
+
+      if (printJob.status == PrintJobStatus.failed) {
+        unawaited(QadoraAlertCue.play('alert_warning'));
+        _bannerErrorAr = P1Formatters.toWesternDigits(
+          'تم قبول الطلب ${result.order.orderNumber} لكن فشلت الطباعة الحرارية — تحقق من الطابعة واضغط إعادة الطباعة',
+        );
+      } else {
+        _bannerSuccessAr = P1Formatters.toWesternDigits(
+          'تم قبول الطلب ${result.order.orderNumber} وبدء التحضير · ${printJob.status.labelAr}',
+        );
+      }
 
       unawaited(_refreshQuietBranchesAndDashboard());
       return result;
     } on ApiException catch (e) {
       _bannerErrorAr = e.messageAr;
+      unawaited(refreshAll(silent: true));
       return null;
     } catch (e) {
       _bannerErrorAr = 'تعذر قبول الطلب: $e';
@@ -514,7 +588,7 @@ class RestaurantViewModel extends ChangeNotifier {
       _upsertOrder(updated);
       _selectedOrderId = updated.id;
       _bannerSuccessAr = P1Formatters.toWesternDigits(
-        'الطلب ${updated.orderNumber} أصبح جاهزًا لاستلام الدليفري الآن',
+        'الطلب ${updated.orderNumber} جاهز الآن بانتظار استلام المندوب من الكاونتر',
       );
       unawaited(_refreshQuietBranchesAndDashboard());
       return updated;
@@ -523,6 +597,37 @@ class RestaurantViewModel extends ChangeNotifier {
       return null;
     } catch (e) {
       _bannerErrorAr = 'تعذر تحديث حالة الطلب: $e';
+      return null;
+    } finally {
+      _busyOrderIds.remove(orderId);
+      _notify();
+    }
+  }
+
+  /// Branch confirms physical receipt of a failed-delivery returned order, freeing the courier!
+  Future<OrderModel?> confirmReturnedOrder(String orderId) async {
+    if (_busyOrderIds.contains(orderId)) {
+      return null;
+    }
+    _busyOrderIds.add(orderId);
+    _bannerErrorAr = null;
+    _bannerSuccessAr = null;
+    _notify();
+
+    try {
+      final updated = await branchGateway.confirmReturnedOrder(orderId);
+      _upsertOrder(updated);
+      _selectedOrderId = updated.id;
+      _bannerSuccessAr = P1Formatters.toWesternDigits(
+        'تم تأكيد استلام المرتجع ${updated.orderNumber} وتحرير المندوب بدون احتساب أي مبالغ نقدية',
+      );
+      unawaited(_refreshQuietBranchesAndDashboard());
+      return updated;
+    } on ApiException catch (e) {
+      _bannerErrorAr = e.messageAr;
+      return null;
+    } catch (e) {
+      _bannerErrorAr = 'تعذر تأكيد استلام المرتجع: $e';
       return null;
     } finally {
       _busyOrderIds.remove(orderId);
@@ -562,7 +667,7 @@ class RestaurantViewModel extends ChangeNotifier {
       }
 
       _bannerSuccessAr = P1Formatters.toWesternDigits(
-        'تم تحويل الطلب ${transferred.orderNumber} إلى «${transferred.branchNameAr}» وإشعار العميل بالوقت الجديد (${transferred.etaMinutes} دقيقة)',
+        'تم تحويل الطلب ${transferred.orderNumber} إلى «${transferred.branchNameAr}» وإشعار العميل بالزمن الجديد (${transferred.etaMinutes} دقيقة)',
       );
       unawaited(_refreshQuietBranchesAndDashboard());
       return transferred;
@@ -599,13 +704,47 @@ class RestaurantViewModel extends ChangeNotifier {
       _replaceMenuItem(updated);
       return true;
     } on ApiException catch (e) {
-      _bannerErrorAr = e.messageAr;
+      _handleSensitiveApiException(e);
       return false;
     } catch (e) {
       _bannerErrorAr = 'تعذر تحديث حالة إتاحة الصنف: $e';
       return false;
     } finally {
       _busyMenuItemIds.remove(item.id);
+      _notify();
+    }
+  }
+
+  Future<bool> toggleChoiceAvailability({
+    required String itemId,
+    required String choiceId,
+    required bool isAvailable,
+  }) async {
+    final branchId = effectiveManageBranchId;
+    if (branchId == null || _busyMenuItemIds.contains(itemId)) {
+      return false;
+    }
+    _busyMenuItemIds.add(itemId);
+    _bannerErrorAr = null;
+    _notify();
+
+    try {
+      final updated = await branchGateway.updateChoiceAvailability(
+        branchId: branchId,
+        itemId: itemId,
+        choiceId: choiceId,
+        isAvailable: isAvailable,
+      );
+      _replaceMenuItem(updated);
+      return true;
+    } on ApiException catch (e) {
+      _handleSensitiveApiException(e);
+      return false;
+    } catch (e) {
+      _bannerErrorAr = 'تعذر تحديث إتاحة الإضافة: $e';
+      return false;
+    } finally {
+      _busyMenuItemIds.remove(itemId);
       _notify();
     }
   }
@@ -647,7 +786,7 @@ class RestaurantViewModel extends ChangeNotifier {
       }
       return updated;
     } on ApiException catch (e) {
-      _bannerErrorAr = e.messageAr;
+      _handleSensitiveApiException(e);
       return null;
     } catch (e) {
       _bannerErrorAr = 'تعذر إرسال طلب تعديل السعر: $e';
@@ -685,7 +824,7 @@ class RestaurantViewModel extends ChangeNotifier {
       }
       return updated;
     } on ApiException catch (e) {
-      _bannerErrorAr = e.messageAr;
+      _handleSensitiveApiException(e);
       return null;
     } catch (e) {
       _bannerErrorAr = 'تعذر استعادة السعر الأساسي: $e';
@@ -696,40 +835,230 @@ class RestaurantViewModel extends ChangeNotifier {
     }
   }
 
-  Future<bool> createNewMenuItem({
-    required String categoryId,
+  // ==========================================================================
+  // FULL PRODUCT, CATEGORY, STAFF & IMAGE UPLOAD MANAGEMENT (OWNER)
+  // ==========================================================================
+
+  Future<String?> pickCompressAndUploadProductImage() async {
+    if (!isOwner || _isUploadingImage) return null;
+    _isUploadingImage = true;
+    _bannerErrorAr = null;
+    _notify();
+
+    try {
+      final compressed = await imageService.pickAndCompressFromGallery();
+      if (compressed == null) {
+        _isUploadingImage = false;
+        _notify();
+        return null;
+      }
+      final uploaded = await ownerGateway.uploadProductImage(
+        bytes: compressed.bytes,
+        mimeType: compressed.mimeType,
+      );
+      _isUploadingImage = false;
+      _bannerSuccessAr = P1Formatters.toWesternDigits(
+        'تم ضغط ورفع صورة المنتج بنجاح (${(uploaded.sizeBytes / 1024).toStringAsFixed(0)} KB)',
+      );
+      _notify();
+      return uploaded.imageUrl;
+    } on ApiException catch (e) {
+      _isUploadingImage = false;
+      _handleSensitiveApiException(e);
+      _notify();
+      return null;
+    } catch (e) {
+      _isUploadingImage = false;
+      _bannerErrorAr = 'تعذر رفع صورة المنتج: $e';
+      _notify();
+      return null;
+    }
+  }
+
+  Future<bool> createNewCategory({
     required String nameAr,
-    required String descriptionAr,
-    required int basePricePiasters,
-    String? branchOnlyId,
-    String? imageUrl,
+    String? nameEn,
   }) async {
-    if (!isOwner) {
+    if (!isOwner) return false;
+    _bannerErrorAr = null;
+    _notify();
+    try {
+      await ownerGateway.createCategory(nameAr: nameAr.trim(), nameEn: nameEn);
+      await _reloadAdminCatalogAndMenu();
+      _bannerSuccessAr = 'تمت إضافة تصنيف «${nameAr.trim()}» بنجاح';
+      _notify();
+      return true;
+    } on ApiException catch (e) {
+      _handleSensitiveApiException(e);
+      _notify();
+      return false;
+    } catch (e) {
+      _bannerErrorAr = 'تعذر إنشاء التصنيف: $e';
+      _notify();
       return false;
     }
+  }
+
+  Future<bool> saveFullProduct({
+    String? existingItemId,
+    required String categoryId,
+    required String nameAr,
+    String nameEn = '',
+    required String descriptionAr,
+    String ingredientsAr = '',
+    required int basePricePiasters,
+    int calories = 0,
+    int prepMinutes = 12,
+    double rating = 4.8,
+    String imageUrl = '',
+    bool forYou = true,
+    String? branchOnlyId,
+    int sortOrder = 0,
+    bool isActive = true,
+    List<MenuOptionGroupModel> options = const <MenuOptionGroupModel>[],
+  }) async {
+    if (!isOwner || _isSavingProduct) return false;
+    _isSavingProduct = true;
     _bannerErrorAr = null;
     _bannerSuccessAr = null;
     _notify();
 
     try {
-      await ownerGateway.createMenuItem(
-        categoryId: categoryId,
-        nameAr: nameAr.trim(),
-        descriptionAr: descriptionAr.trim(),
-        basePricePiasters: basePricePiasters,
-        branchOnlyId: branchOnlyId,
-        imageUrl: imageUrl,
-      );
-      await _refreshMenuForActiveBranch();
-      _bannerSuccessAr = 'تمت إضافة الصنف «${nameAr.trim()}» إلى المنيو بنجاح';
+      if (existingItemId != null && existingItemId.isNotEmpty) {
+        await ownerGateway.updateFullMenuItem(
+          itemId: existingItemId,
+          categoryId: categoryId,
+          nameAr: nameAr.trim(),
+          nameEn: nameEn.trim(),
+          descriptionAr: descriptionAr.trim(),
+          ingredientsAr: ingredientsAr.trim(),
+          basePricePiasters: basePricePiasters,
+          calories: calories,
+          prepMinutes: prepMinutes,
+          rating: rating,
+          imageUrl: imageUrl.trim(),
+          forYou: forYou,
+          branchOnlyId: branchOnlyId,
+          clearBranchOnly: branchOnlyId == null || branchOnlyId.isEmpty,
+          sortOrder: sortOrder,
+          isActive: isActive,
+          options: options,
+        );
+        _bannerSuccessAr =
+            'تم تحديث المنتج «${nameAr.trim()}» (الطلبات السابقة محتفظة بأسعارها المثبتة)';
+      } else {
+        await ownerGateway.createFullMenuItem(
+          categoryId: categoryId,
+          nameAr: nameAr.trim(),
+          nameEn: nameEn.trim(),
+          descriptionAr: descriptionAr.trim(),
+          ingredientsAr: ingredientsAr.trim(),
+          basePricePiasters: basePricePiasters,
+          calories: calories,
+          prepMinutes: prepMinutes,
+          rating: rating,
+          imageUrl: imageUrl.trim(),
+          forYou: forYou,
+          branchOnlyId: branchOnlyId,
+          sortOrder: sortOrder,
+          isActive: isActive,
+          options: options,
+        );
+        _bannerSuccessAr = 'تمت إضافة المنتج «${nameAr.trim()}» لمنيو قدورة بنجاح';
+      }
+      await _reloadAdminCatalogAndMenu();
+      _isSavingProduct = false;
       _notify();
       return true;
     } on ApiException catch (e) {
-      _bannerErrorAr = e.messageAr;
+      _isSavingProduct = false;
+      _handleSensitiveApiException(e);
       _notify();
       return false;
     } catch (e) {
-      _bannerErrorAr = 'تعذر إنشاء الصنف الجديد: $e';
+      _isSavingProduct = false;
+      _bannerErrorAr = 'تعذر حفظ بيانات المنتج: $e';
+      _notify();
+      return false;
+    }
+  }
+
+  Future<bool> toggleProductPublished({
+    required MenuItemModel item,
+    required bool isActive,
+  }) async {
+    if (!isOwner || _busyMenuItemIds.contains(item.id)) return false;
+    _busyMenuItemIds.add(item.id);
+    _bannerErrorAr = null;
+    _notify();
+    try {
+      await ownerGateway.updateFullMenuItem(itemId: item.id, isActive: isActive);
+      await _reloadAdminCatalogAndMenu();
+      return true;
+    } on ApiException catch (e) {
+      _handleSensitiveApiException(e);
+      return false;
+    } finally {
+      _busyMenuItemIds.remove(item.id);
+      _notify();
+    }
+  }
+
+  Future<bool> updateCentralProductBasePrice({
+    required String itemId,
+    required int newBasePricePiasters,
+  }) async {
+    if (!isOwner || _busyMenuItemIds.contains(itemId)) return false;
+    _busyMenuItemIds.add(itemId);
+    _bannerErrorAr = null;
+    _notify();
+    try {
+      final updated = await ownerGateway.updateFullMenuItem(
+        itemId: itemId,
+        basePricePiasters: newBasePricePiasters,
+      );
+      await _reloadAdminCatalogAndMenu();
+      _bannerSuccessAr = P1Formatters.toWesternDigits(
+        'تم تحديث السعر الأساسي لـ «${updated.nameAr}» إلى ${P1Formatters.formatMoneyFullPiasters(newBasePricePiasters)} للطلبات الجديدة فقط',
+      );
+      return true;
+    } on ApiException catch (e) {
+      _handleSensitiveApiException(e);
+      return false;
+    } finally {
+      _busyMenuItemIds.remove(itemId);
+      _notify();
+    }
+  }
+
+  Future<bool> createStaffMember({
+    required String name,
+    required String phone,
+    required String password,
+    required UserRole role,
+    String? branchId,
+  }) async {
+    if (!isOwner) return false;
+    _bannerErrorAr = null;
+    _notify();
+    try {
+      await ownerGateway.createStaffAccount(
+        name: name.trim(),
+        phone: P1Formatters.toWesternDigits(phone).trim(),
+        password: password,
+        role: role,
+        branchId: branchId,
+      );
+      _staffAccounts = await ownerGateway.listStaffAccounts();
+      _bannerSuccessAr = 'تم إنشاء حساب التشغيل «${name.trim()}» بنجاح';
+      _notify();
+      return true;
+    } on ApiException catch (e) {
+      _handleSensitiveApiException(e);
+      _notify();
+      return false;
+    } catch (e) {
+      _bannerErrorAr = 'تعذر إنشاء حساب التشغيل: $e';
       _notify();
       return false;
     }
@@ -772,7 +1101,7 @@ class RestaurantViewModel extends ChangeNotifier {
       _bannerSuccessAr = 'تم حفظ إعدادات «${updated.nameAr}» بنجاح';
       return updated;
     } on ApiException catch (e) {
-      _bannerErrorAr = e.messageAr;
+      _handleSensitiveApiException(e);
       return null;
     } catch (e) {
       _bannerErrorAr = 'تعذر تحديث إعدادات الفرع: $e';
@@ -793,7 +1122,6 @@ class RestaurantViewModel extends ChangeNotifier {
         phone: user.phone,
         purpose: 'owner_admin_approval',
       );
-      _otpDemoCodeHint = challenge.demoCode;
       _notify();
       return challenge;
     } on ApiException catch (e) {
@@ -820,6 +1148,10 @@ class RestaurantViewModel extends ChangeNotifier {
     );
     if (result.verified) {
       _ownerIdentityVerified = true;
+      _requiresOtpPrompt = false;
+      final refreshedUntil = result.verifiedUntil > 0
+          ? result.verifiedUntil
+          : DateTime.now().millisecondsSinceEpoch + 30 * 60 * 1000;
       await serverConfig.updateUser(
         UserModel(
           id: user.id,
@@ -831,6 +1163,7 @@ class RestaurantViewModel extends ChangeNotifier {
           lat: user.lat,
           lng: user.lng,
           verifiedIdentity: true,
+          verifiedUntil: refreshedUntil,
         ),
       );
       _notify();
@@ -868,7 +1201,7 @@ class RestaurantViewModel extends ChangeNotifier {
           : 'تم رفض طلب تعديل سعر «${decided.nameAr}» والإبقاء على السعر المعتمد';
       return decided;
     } on ApiException catch (e) {
-      _bannerErrorAr = e.messageAr;
+      _handleSensitiveApiException(e);
       return null;
     } catch (e) {
       _bannerErrorAr = 'تعذر حفظ قرار التسعير: $e';
@@ -887,6 +1220,8 @@ class RestaurantViewModel extends ChangeNotifier {
     required List<String> zones,
     required int deliveryFeePiasters,
     int maxActiveOrders = 25,
+    String printerIp = '',
+    int printerPort = 9100,
   }) async {
     if (!isOwner) {
       return null;
@@ -904,6 +1239,8 @@ class RestaurantViewModel extends ChangeNotifier {
         zones: zones,
         deliveryFeePiasters: deliveryFeePiasters,
         maxActiveOrders: maxActiveOrders,
+        printerIp: printerIp,
+        printerPort: printerPort,
       );
       await refreshAll(silent: false);
       _bannerSuccessAr = P1Formatters.toWesternDigits(
@@ -912,13 +1249,36 @@ class RestaurantViewModel extends ChangeNotifier {
       _notify();
       return created;
     } on ApiException catch (e) {
-      _bannerErrorAr = e.messageAr;
+      _handleSensitiveApiException(e);
       _notify();
       return null;
     } catch (e) {
       _bannerErrorAr = 'تعذر إنشاء الفرع الجديد: $e';
       _notify();
       return null;
+    }
+  }
+
+  void _handleSensitiveApiException(ApiException e) {
+    _bannerErrorAr = e.messageAr;
+    if (e.requiresOtpVerification) {
+      _ownerIdentityVerified = false;
+      _requiresOtpPrompt = true;
+    }
+  }
+
+  Future<void> _reloadAdminCatalogAndMenu() async {
+    if (effectiveManageBranchId != null) {
+      _menuBundle = await branchGateway.fetchBranchFullMenu(
+        effectiveManageBranchId!,
+      );
+    }
+    if (isOwner) {
+      final bundle = await ownerGateway.listAdminMenuItems(
+        branchId: effectiveManageBranchId,
+      );
+      _adminCategories = bundle.categories;
+      _adminItems = bundle.items;
     }
   }
 
@@ -930,7 +1290,7 @@ class RestaurantViewModel extends ChangeNotifier {
     _isLoadingMenu = true;
     _notify();
     try {
-      _menuBundle = await branchGateway.fetchBranchFullMenu(targetBranchId);
+      await _reloadAdminCatalogAndMenu();
       final branch = activeManageBranch;
       if (branch != null) {
         spooler.syncFromBranch(branch);
@@ -966,6 +1326,59 @@ class RestaurantViewModel extends ChangeNotifier {
     }
   }
 
+  OrderModel _copyOrderWithReceipt(OrderModel src, ThermalReceiptModel receipt) {
+    return OrderModel(
+      id: src.id,
+      orderNumber: src.orderNumber,
+      customerId: src.customerId,
+      customerName: src.customerName,
+      customerPhone: null,
+      customerPhoneRedacted: true,
+      branchId: src.branchId,
+      branchNameAr: src.branchNameAr,
+      branchAddressAr: src.branchAddressAr,
+      branchLat: src.branchLat,
+      branchLng: src.branchLng,
+      routedAutomatically: src.routedAutomatically,
+      routingReason: src.routingReason,
+      distanceKm: src.distanceKm,
+      pickupDistanceKm: src.pickupDistanceKm,
+      etaMinutes: src.etaMinutes,
+      deliveryLabel: src.deliveryLabel,
+      deliveryStreet: src.deliveryStreet,
+      deliveryArea: src.deliveryArea,
+      deliveryLandmark: src.deliveryLandmark,
+      deliveryLat: src.deliveryLat,
+      deliveryLng: src.deliveryLng,
+      status: src.status,
+      subtotalPiasters: src.subtotalPiasters,
+      discountPiasters: src.discountPiasters,
+      deliveryFeePiasters: src.deliveryFeePiasters,
+      totalPiasters: src.totalPiasters,
+      voucherCode: src.voucherCode,
+      customerNote: src.customerNote,
+      deliveryPin: null,
+      courierId: src.courierId,
+      courierName: src.courierName,
+      courierPhone: src.courierPhone,
+      acceptedBy: src.acceptedBy,
+      acceptDeadlineAt: src.acceptDeadlineAt,
+      isOverdue: src.isOverdue,
+      createdAt: src.createdAt,
+      deliveredAt: src.deliveredAt,
+      cancelledAt: src.cancelledAt,
+      cancelReason: src.cancelReason,
+      failureReason: src.failureReason,
+      failureNote: src.failureNote,
+      failedAt: src.failedAt,
+      returnedConfirmedAt: src.returnedConfirmedAt,
+      returnedConfirmedBy: src.returnedConfirmedBy,
+      items: src.items,
+      auditLogs: src.auditLogs,
+      receipt: receipt,
+    );
+  }
+
   void _mergeOrdersPreservingDetail(List<OrderModel> incoming) {
     final prevById = <String, OrderModel>{
       for (final o in _orders) o.id: o,
@@ -975,55 +1388,11 @@ class RestaurantViewModel extends ChangeNotifier {
       if (prev == null) {
         return fresh;
       }
-      final keepAudits = fresh.auditLogs.isEmpty && prev.auditLogs.isNotEmpty
-          ? prev.auditLogs
-          : fresh.auditLogs;
       final keepReceipt = fresh.receipt ?? prev.receipt;
-      if (identical(keepAudits, fresh.auditLogs) && keepReceipt == fresh.receipt) {
+      if (keepReceipt == fresh.receipt) {
         return fresh;
       }
-      return OrderModel(
-        id: fresh.id,
-        orderNumber: fresh.orderNumber,
-        customerId: fresh.customerId,
-        customerName: fresh.customerName,
-        customerPhone: fresh.customerPhone,
-        customerPhoneRedacted: fresh.customerPhoneRedacted,
-        branchId: fresh.branchId,
-        branchNameAr: fresh.branchNameAr,
-        branchAddressAr: fresh.branchAddressAr,
-        branchLat: fresh.branchLat,
-        branchLng: fresh.branchLng,
-        routedAutomatically: fresh.routedAutomatically,
-        routingReason: fresh.routingReason,
-        distanceKm: fresh.distanceKm,
-        pickupDistanceKm: fresh.pickupDistanceKm,
-        etaMinutes: fresh.etaMinutes,
-        deliveryLabel: fresh.deliveryLabel,
-        deliveryStreet: fresh.deliveryStreet,
-        deliveryArea: fresh.deliveryArea,
-        deliveryLat: fresh.deliveryLat,
-        deliveryLng: fresh.deliveryLng,
-        status: fresh.status,
-        subtotalPiasters: fresh.subtotalPiasters,
-        discountPiasters: fresh.discountPiasters,
-        deliveryFeePiasters: fresh.deliveryFeePiasters,
-        totalPiasters: fresh.totalPiasters,
-        voucherCode: fresh.voucherCode,
-        customerNote: fresh.customerNote,
-        deliveryPin: fresh.deliveryPin,
-        courierId: fresh.courierId,
-        courierName: fresh.courierName,
-        courierPhone: fresh.courierPhone,
-        acceptedBy: fresh.acceptedBy,
-        acceptDeadlineAt: fresh.acceptDeadlineAt,
-        isOverdue: fresh.isOverdue,
-        createdAt: fresh.createdAt,
-        deliveredAt: fresh.deliveredAt,
-        items: fresh.items,
-        auditLogs: keepAudits,
-        receipt: keepReceipt,
-      );
+      return _copyOrderWithReceipt(fresh, keepReceipt!);
     }).toList();
 
     if (_selectedOrderId != null &&
@@ -1038,48 +1407,7 @@ class RestaurantViewModel extends ChangeNotifier {
       final copy = List<OrderModel>.from(_orders);
       final prevReceipt = copy[idx].receipt;
       copy[idx] = updated.receipt == null && prevReceipt != null
-          ? OrderModel(
-              id: updated.id,
-              orderNumber: updated.orderNumber,
-              customerId: updated.customerId,
-              customerName: updated.customerName,
-              customerPhone: updated.customerPhone,
-              customerPhoneRedacted: updated.customerPhoneRedacted,
-              branchId: updated.branchId,
-              branchNameAr: updated.branchNameAr,
-              branchAddressAr: updated.branchAddressAr,
-              branchLat: updated.branchLat,
-              branchLng: updated.branchLng,
-              routedAutomatically: updated.routedAutomatically,
-              routingReason: updated.routingReason,
-              distanceKm: updated.distanceKm,
-              pickupDistanceKm: updated.pickupDistanceKm,
-              etaMinutes: updated.etaMinutes,
-              deliveryLabel: updated.deliveryLabel,
-              deliveryStreet: updated.deliveryStreet,
-              deliveryArea: updated.deliveryArea,
-              deliveryLat: updated.deliveryLat,
-              deliveryLng: updated.deliveryLng,
-              status: updated.status,
-              subtotalPiasters: updated.subtotalPiasters,
-              discountPiasters: updated.discountPiasters,
-              deliveryFeePiasters: updated.deliveryFeePiasters,
-              totalPiasters: updated.totalPiasters,
-              voucherCode: updated.voucherCode,
-              customerNote: updated.customerNote,
-              deliveryPin: updated.deliveryPin,
-              courierId: updated.courierId,
-              courierName: updated.courierName,
-              courierPhone: updated.courierPhone,
-              acceptedBy: updated.acceptedBy,
-              acceptDeadlineAt: updated.acceptDeadlineAt,
-              isOverdue: updated.isOverdue,
-              createdAt: updated.createdAt,
-              deliveredAt: updated.deliveredAt,
-              items: updated.items,
-              auditLogs: updated.auditLogs,
-              receipt: prevReceipt,
-            )
+          ? _copyOrderWithReceipt(updated, prevReceipt)
           : updated;
       _orders = copy;
     } else {
@@ -1089,17 +1417,19 @@ class RestaurantViewModel extends ChangeNotifier {
 
   void _replaceMenuItem(MenuItemModel updated) {
     final current = _menuBundle;
-    if (current == null) {
-      return;
+    if (current != null) {
+      _menuBundle = BranchMenuBundle(
+        branch: current.branch,
+        categories: current.categories,
+        items: current.items
+            .map((i) => i.id == updated.id ? updated : i)
+            .toList(),
+        vouchers: current.vouchers,
+      );
     }
-    _menuBundle = BranchMenuBundle(
-      branch: current.branch,
-      categories: current.categories,
-      items: current.items
-          .map((i) => i.id == updated.id ? updated : i)
-          .toList(),
-      vouchers: current.vouchers,
-    );
+    _adminItems = _adminItems
+        .map((i) => i.id == updated.id ? updated : i)
+        .toList();
   }
 
   void _startPollingIfEnabled() {
@@ -1113,11 +1443,35 @@ class RestaurantViewModel extends ChangeNotifier {
       }
       _pollInFlight = true;
       try {
-        await refreshAll(silent: true);
+        await _syncViaRealtimeFeedOrFallback();
       } finally {
         _pollInFlight = false;
       }
     });
+  }
+
+  Future<void> _syncViaRealtimeFeedOrFallback() async {
+    final gw = eventsGateway;
+    if (gw == null) {
+      await refreshAll(silent: true);
+      return;
+    }
+    try {
+      final feed = await gw.fetchEventsFeed(sinceSeq: _lastEventSeq);
+      if (!_eventCursorInitialized) {
+        _lastEventSeq = feed.latestSeq;
+        _eventCursorInitialized = true;
+        return;
+      }
+      if (feed.events.isNotEmpty) {
+        _lastEventSeq = feed.latestSeq;
+        final latest = feed.events.last;
+        unawaited(QadoraAlertCue.play(latest.soundKey));
+        await refreshAll(silent: true);
+      } else if (feed.latestSeq > _lastEventSeq) {
+        _lastEventSeq = feed.latestSeq;
+      }
+    } catch (_) {}
   }
 
   void _stopPolling() {

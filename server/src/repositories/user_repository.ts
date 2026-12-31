@@ -20,8 +20,11 @@ interface RawUserRow extends Record<string, unknown> {
   lat: number | null;
   lng: number | null;
   verified_identity: number;
+  verified_until?: number;
   created_at: number;
 }
+
+const SENSITIVE_OTP_WINDOW_MS = 30 * 60 * 1000; // 30 minutes per verified OTP session
 
 function mapUser(row: RawUserRow): UserRecord {
   return {
@@ -34,16 +37,19 @@ function mapUser(row: RawUserRow): UserRecord {
     lat: row.lat !== null && row.lat !== undefined ? Number(row.lat) : null,
     lng: row.lng !== null && row.lng !== undefined ? Number(row.lng) : null,
     verifiedIdentity: Number(row.verified_identity) === 1,
+    verifiedUntil: Number(row.verified_until ?? 0),
     createdAt: Number(row.created_at),
   };
 }
 
 export class AuthValidationError extends Error {
   readonly statusCode: number;
-  constructor(message: string, statusCode: number = 400) {
+  readonly errorCode: string;
+  constructor(message: string, statusCode: number = 400, errorCode: string = 'AUTH_ERROR') {
     super(message);
     this.name = 'AuthValidationError';
     this.statusCode = statusCode;
+    this.errorCode = errorCode;
   }
 }
 
@@ -68,6 +74,23 @@ export class UserRepository {
       phone.trim(),
     ]);
     return row ? mapUser(row) : null;
+  }
+
+  async hasAnyOwner(): Promise<boolean> {
+    const row = await this.db.queryFirst<{ id: string }>(
+      "SELECT id FROM users WHERE role = 'owner' LIMIT 1",
+    );
+    return row !== null;
+  }
+
+  assertSensitiveActionVerified(user: UserRecord, nowMs: number = Date.now()): void {
+    if (!user.verifiedIdentity || user.verifiedUntil < nowMs) {
+      throw new AuthValidationError(
+        'هذه العملية الحساسة تتطلب توثيق الهوية بكود الأمان (6 أرقام) أولًا',
+        403,
+        'OTP_VERIFICATION_REQUIRED',
+      );
+    }
   }
 
   async register(params: {
@@ -106,14 +129,130 @@ export class UserRepository {
     await this.db.execute(
       `INSERT INTO users (
          id, name, phone, role, branch_id, password_salt, password_hash,
-         is_online, lat, lng, verified_identity, created_at
-       ) VALUES (?, ?, ?, ?, NULL, ?, ?, 1, NULL, NULL, 0, ?)`,
+         is_online, lat, lng, verified_identity, verified_until, created_at
+       ) VALUES (?, ?, ?, ?, NULL, ?, ?, 1, NULL, NULL, 0, 0, ?)`,
       [id, name, phone, params.role, salt, hash, nowMs],
     );
 
     const created = await this.findById(id);
     if (!created) throw new Error('فشل إنشاء الحساب');
     return created;
+  }
+
+  async bootstrapFirstOwner(params: {
+    readonly name: string;
+    readonly phone: string;
+    readonly password: string;
+    readonly providedSecret: string;
+    readonly configuredBootstrapSecret?: string;
+    readonly nowMs?: number;
+  }): Promise<UserRecord> {
+    if (await this.hasAnyOwner()) {
+      throw new AuthValidationError('يوجد حساب مالك مسجل بالفعل في النظام', 409);
+    }
+    const expected = (params.configuredBootstrapSecret ?? '').trim();
+    if (expected.length < 12) {
+      throw new AuthValidationError(
+        'لم يتم تفعيل مفتاح تهيئة المالك الأول على السيرفر (OWNER_BOOTSTRAP_SECRET)',
+        403,
+      );
+    }
+    const matches = await constantTimeEqual(params.providedSecret.trim(), expected);
+    if (!matches) {
+      throw new AuthValidationError('مفتاح تهيئة المالك غير صحيح', 403);
+    }
+
+    const name = params.name.trim();
+    const phone = params.phone.trim();
+    const nowMs = params.nowMs ?? Date.now();
+    if (name.length < 3) {
+      throw new AuthValidationError('الاسم الكامل للمالك مطلوب');
+    }
+    if (!isValidEgyptianPhone(phone)) {
+      throw new AuthValidationError('رقم موبايل المالك يجب أن يكون مصريًا صحيحًا');
+    }
+    if (params.password.length < 8) {
+      throw new AuthValidationError('كلمة مرور المالك يجب ألا تقل عن 8 أحرف');
+    }
+
+    const id = `usr_owner_${crypto.randomUUID().slice(0, 8)}`;
+    const salt = generateRandomSalt();
+    const hash = await hashPassword(salt, params.password);
+
+    await this.db.execute(
+      `INSERT INTO users (
+         id, name, phone, role, branch_id, password_salt, password_hash,
+         is_online, lat, lng, verified_identity, verified_until, created_at
+       ) VALUES (?, ?, ?, 'owner', NULL, ?, ?, 1, NULL, NULL, 1, ?, ?)`,
+      [id, name, phone, salt, hash, nowMs + SENSITIVE_OTP_WINDOW_MS, nowMs],
+    );
+
+    const created = await this.findById(id);
+    if (!created) throw new Error('فشل إنشاء حساب المالك');
+    return created;
+  }
+
+  async createStaffAccount(params: {
+    readonly name: string;
+    readonly phone: string;
+    readonly password: string;
+    readonly role: 'branch_staff' | 'owner';
+    readonly branchId: string | null;
+    readonly nowMs?: number;
+  }): Promise<UserRecord> {
+    const name = params.name.trim();
+    const phone = params.phone.trim();
+    const nowMs = params.nowMs ?? Date.now();
+
+    if (name.length < 3) {
+      throw new AuthValidationError('اسم الموظف يجب ألا يقل عن 3 أحرف');
+    }
+    if (!isValidEgyptianPhone(phone)) {
+      throw new AuthValidationError('رقم الموبايل يجب أن يكون مصريًا صحيحًا');
+    }
+    if (params.password.length < 6) {
+      throw new AuthValidationError('كلمة المرور يجب ألا تقل عن 6 أحرف');
+    }
+    if (params.role === 'branch_staff' && (!params.branchId || params.branchId.trim().length === 0)) {
+      throw new AuthValidationError('يجب تحديد الفرع المسند لحساب موظف الفرع');
+    }
+
+    const existing = await this.findByPhone(phone);
+    if (existing) {
+      throw new AuthValidationError('رقم الموبايل مستخدم بالفعل لحساب آخر', 409);
+    }
+
+    const id = `usr_${crypto.randomUUID().slice(0, 12)}`;
+    const salt = generateRandomSalt();
+    const hash = await hashPassword(salt, params.password);
+
+    await this.db.execute(
+      `INSERT INTO users (
+         id, name, phone, role, branch_id, password_salt, password_hash,
+         is_online, lat, lng, verified_identity, verified_until, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, 0, 0, ?)`,
+      [
+        id,
+        name,
+        phone,
+        params.role,
+        params.role === 'branch_staff' ? params.branchId : null,
+        salt,
+        hash,
+        nowMs,
+      ],
+    );
+
+    const created = await this.findById(id);
+    if (!created) throw new Error('فشل إنشاء حساب التشغيل');
+    return created;
+  }
+
+  async listStaffAccounts(): Promise<UserRecord[]> {
+    const rows = await this.db.queryAll<RawUserRow>(
+      "SELECT * FROM users WHERE role IN ('owner', 'branch_staff') ORDER BY created_at ASC",
+    );
+    return rows.map(mapUser);
   }
 
   async ensureSeedUser(params: {
@@ -125,6 +264,7 @@ export class UserRepository {
     readonly branchId: string | null;
     readonly lat?: number | null;
     readonly lng?: number | null;
+    readonly verifiedUntil?: number;
   }): Promise<void> {
     const existing = await this.db.queryFirst<{ id: string }>(
       'SELECT id FROM users WHERE phone = ?',
@@ -136,8 +276,8 @@ export class UserRepository {
     await this.db.execute(
       `INSERT INTO users (
          id, name, phone, role, branch_id, password_salt, password_hash,
-         is_online, lat, lng, verified_identity, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?)`,
+         is_online, lat, lng, verified_identity, verified_until, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1, ?, ?)`,
       [
         params.id,
         params.name,
@@ -148,6 +288,7 @@ export class UserRepository {
         hash,
         params.lat ?? null,
         params.lng ?? null,
+        params.verifiedUntil ?? 0,
         1766700000000,
       ],
     );
@@ -211,6 +352,10 @@ export class UserRepository {
     const purpose = params.purpose.trim() || 'identity_verify';
     const nowMs = params.nowMs ?? Date.now();
 
+    if (!isValidEgyptianPhone(phone)) {
+      throw new AuthValidationError('رقم الموبايل غير صالح لإرسال كود التحقق');
+    }
+
     const existing = await this.db.queryFirst<{ locked_until: number }>(
       'SELECT locked_until FROM otp_challenges WHERE phone = ? AND purpose = ?',
       [phone, purpose],
@@ -251,6 +396,7 @@ export class UserRepository {
     readonly message: string;
     readonly attemptsLeft: number;
     readonly lockedUntil: number;
+    readonly verifiedUntil: number;
   }> {
     const phone = params.phone.trim();
     const purpose = params.purpose.trim() || 'identity_verify';
@@ -282,6 +428,7 @@ export class UserRepository {
         message: 'الحساب مقفل مؤقتًا لتجاوز عدد المحاولات',
         attemptsLeft: 0,
         lockedUntil,
+        verifiedUntil: 0,
       };
     }
 
@@ -293,14 +440,15 @@ export class UserRepository {
     const valid = await constantTimeEqual(candidateHash, String(row.code_hash));
 
     if (valid) {
+      const verifiedUntil = nowMs + SENSITIVE_OTP_WINDOW_MS;
       await this.db.batch([
         {
           sql: 'DELETE FROM otp_challenges WHERE phone = ? AND purpose = ?',
           params: [phone, purpose],
         },
         {
-          sql: 'UPDATE users SET verified_identity = 1 WHERE phone = ?',
-          params: [phone],
+          sql: 'UPDATE users SET verified_identity = 1, verified_until = ? WHERE phone = ?',
+          params: [verifiedUntil, phone],
         },
       ]);
       return {
@@ -308,6 +456,7 @@ export class UserRepository {
         message: 'Identity verified',
         attemptsLeft: 4,
         lockedUntil: 0,
+        verifiedUntil,
       };
     }
 
@@ -326,6 +475,7 @@ export class UserRepository {
           : `كود غير صحيح — متبقي ${nextAttempts} محاولات`,
       attemptsLeft: nextAttempts,
       lockedUntil: nextLock,
+      verifiedUntil: 0,
     };
   }
 }

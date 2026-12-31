@@ -1,7 +1,7 @@
 name: p1_restaurant
-description: "p1 Branch, Tablet & Owner Admin App"
+description: "Qadora Branch Operations, Kitchen Tablet & Owner Admin App"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ^3.14.2
@@ -15,6 +15,8 @@ dependencies:
   crypto: ^3.0.6
   geolocator: ^13.0.2
   geocoding: ^4.0.0
+  image_picker: ^1.1.2
+  flutter_image_compress: ^2.4.0
   p1_shared:
     path: ../shared
 

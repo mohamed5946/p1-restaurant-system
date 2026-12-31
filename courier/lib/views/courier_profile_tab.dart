@@ -28,11 +28,10 @@ class CourierProfileTab extends StatelessWidget {
               padding: EdgeInsets.fromLTRB(14, 16, 14, bottomInset + 20),
               child: SingleChildScrollView(
                 child: IdentityVerificationCard(
-                  titleAr: 'توثيق هوية كابتن التوصيل',
+                  titleAr: 'توثيق هوية كابتن قدورة',
                   subtitleAr: P1Formatters.toWesternDigits(
                     'أدخل كود التحقق المكون من 6 أرقام المرسل لرقم ${viewModel.currentUser?.phone ?? ""}',
                   ),
-                  demoCodeHint: viewModel.otpDemoHint,
                   onVerifyCode: viewModel.verifyIdentityOtp,
                   onRequestNewCode: () {
                     viewModel.requestIdentityOtp();
@@ -60,8 +59,8 @@ class CourierProfileTab extends StatelessWidget {
           decoration: BoxDecoration(
             gradient: const LinearGradient(
               colors: <Color>[
-                CourierPalette.forestInk,
-                CourierPalette.forestMid,
+                CourierPalette.royalPurple,
+                CourierPalette.deepPurple,
               ],
               begin: AlignmentDirectional.topStart,
               end: AlignmentDirectional.bottomEnd,
@@ -74,27 +73,14 @@ class CourierProfileTab extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 54,
-                    height: 54,
-                    decoration: BoxDecoration(
-                      color: CourierPalette.limeVolt,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: const Icon(
-                      Icons.badge_rounded,
-                      size: 30,
-                      color: CourierPalette.limeInk,
-                    ),
-                  ),
+                  const QadoraBrandMark(size: 54),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Full name — never truncated!
                         Text(
-                          user?.name ?? 'كابتن التوصيل',
+                          user?.name ?? 'كابتن قدورة',
                           softWrap: true,
                           style: const TextStyle(
                             color: Colors.white,
@@ -109,7 +95,7 @@ class CourierProfileTab extends StatelessWidget {
                             '${user?.phone ?? ""} · ${user?.role.labelAr ?? "مندوب دليفري"}',
                           ),
                           style: const TextStyle(
-                            color: Color(0xFFD5E2C8),
+                            color: Color(0xFFE0D7F2),
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
                           ),
@@ -128,7 +114,7 @@ class CourierProfileTab extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: verified
                       ? CourierPalette.successWash
-                      : CourierPalette.amberWash,
+                      : CourierPalette.goldWash,
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Row(
@@ -141,19 +127,19 @@ class CourierProfileTab extends StatelessWidget {
                       size: 16,
                       color: verified
                           ? CourierPalette.successGreen
-                          : CourierPalette.amberInk,
+                          : CourierPalette.goldInk,
                     ),
                     const SizedBox(width: 6),
                     Text(
                       verified
-                          ? 'الهوية موثقة بكود الأمان'
+                          ? 'الهوية موثقة بكود 6 أرقام'
                           : 'الهوية غير موثقة بعد — يمكنك توثيقها بالأسفل',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: verified
                             ? CourierPalette.successGreen
-                            : CourierPalette.amberInk,
+                            : CourierPalette.goldInk,
                       ),
                     ),
                   ],
@@ -175,7 +161,7 @@ class CourierProfileTab extends StatelessWidget {
                 children: [
                   Icon(
                     Icons.lock_person_rounded,
-                    color: CourierPalette.forestInk,
+                    color: CourierPalette.royalPurple,
                   ),
                   SizedBox(width: 10),
                   Expanded(
@@ -206,8 +192,8 @@ class CourierProfileTab extends StatelessWidget {
                   key: const ValueKey<String>('open_identity_otp_modal_btn'),
                   onPressed: () => _openIdentityVerificationModal(context),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: CourierPalette.limeVolt,
-                    foregroundColor: CourierPalette.limeInk,
+                    backgroundColor: CourierPalette.gold,
+                    foregroundColor: CourierPalette.goldInk,
                     elevation: 0,
                     shape: const StadiumBorder(),
                   ),
@@ -226,104 +212,57 @@ class CourierProfileTab extends StatelessWidget {
         ),
         const SizedBox(height: 14),
 
-        // 3. Cloudflare Server URL & Diagnostics Card
+        // 3. Safe Diagnostics Card (NO Server URL UI or Raw URL Display!)
         Container(
           padding: const EdgeInsets.all(8),
           decoration: CourierPalette.cardDecoration(radius: 20),
-          child: Column(
-            children: [
-              ListTile(
-                key: const ValueKey<String>('profile_server_config_tile'),
+          child: AnimatedBuilder(
+            animation: viewModel.logger,
+            builder: (context, _) {
+              final count = viewModel.logger.entries.length;
+              final errCount = viewModel.logger.errorCount;
+              return ListTile(
+                key: const ValueKey<String>('profile_diagnostics_tile'),
                 leading: Container(
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: CourierPalette.limeWash,
+                    color: CourierPalette.purpleWash,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: const Icon(
-                    Icons.cloud_done_rounded,
-                    color: CourierPalette.forestInk,
+                    Icons.monitor_heart_outlined,
+                    color: CourierPalette.royalPurple,
                   ),
                 ),
                 title: const Text(
-                  'إعداد رابط السيرفر السحابي (Cloudflare)',
+                  'حالة الاتصال وسجل التشخيص',
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w800,
                     color: CourierPalette.bodyInk,
                   ),
                 ),
-                subtitle: Directionality(
-                  textDirection: TextDirection.ltr,
-                  child: Text(
-                    viewModel.config.baseUrl,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: CourierPalette.mutedInk,
-                    ),
+                subtitle: Text(
+                  P1Formatters.toWesternDigits(
+                    'إجمالي الأحداث: $count · الأخطاء: $errCount (بدون روابط أو أسرار)',
+                  ),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: CourierPalette.mutedInk,
                   ),
                 ),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
-                  ServerConnectionSheet.show(
+                  DiagnosticsViewerScreen.open(
                     context,
-                    config: viewModel.config,
-                    authGateway: viewModel.authGateway,
                     logger: viewModel.logger,
-                    appTitleAr: 'كابتن الدليفري - جولدن جريل',
+                    authGateway: viewModel.authGateway,
+                    appTitleAr: 'قدورة — برنامج المندوب',
                   );
                 },
-              ),
-              const Divider(height: 1, color: CourierPalette.borderSubtle),
-              AnimatedBuilder(
-                animation: viewModel.logger,
-                builder: (context, _) {
-                  final count = viewModel.logger.entries.length;
-                  final errCount = viewModel.logger.errorCount;
-                  return ListTile(
-                    key: const ValueKey<String>('profile_diagnostics_tile'),
-                    leading: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: CourierPalette.surfaceMuted,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(
-                        Icons.fact_check_outlined,
-                        color: CourierPalette.forestInk,
-                      ),
-                    ),
-                    title: const Text(
-                      'سجل التشخيص والأمان المنقّح',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        color: CourierPalette.bodyInk,
-                      ),
-                    ),
-                    subtitle: Text(
-                      P1Formatters.toWesternDigits(
-                        'إجمالي الأحداث: $count · الأخطاء: $errCount',
-                      ),
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: CourierPalette.mutedInk,
-                      ),
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
-                      DiagnosticsViewerScreen.open(
-                        context,
-                        logger: viewModel.logger,
-                        appTitleAr: 'كابتن الدليفري - جولدن جريل',
-                      );
-                    },
-                  );
-                },
-              ),
-            ],
+              );
+            },
           ),
         ),
         const SizedBox(height: 18),

@@ -11,6 +11,7 @@ class CustomerDeliveryAddress {
   final String label;
   final String area;
   final String street;
+  final String landmark;
   final double? lat;
   final double? lng;
 
@@ -19,6 +20,7 @@ class CustomerDeliveryAddress {
     required this.label,
     required this.area,
     required this.street,
+    this.landmark = '',
     this.lat,
     this.lng,
   });
@@ -29,6 +31,7 @@ class CustomerDeliveryAddress {
       label: (json['label'] ?? 'عنواني').toString(),
       area: (json['area'] ?? '').toString(),
       street: (json['street'] ?? '').toString(),
+      landmark: (json['landmark'] ?? '').toString(),
       lat: (json['lat'] as num?)?.toDouble(),
       lng: (json['lng'] as num?)?.toDouble(),
     );
@@ -39,6 +42,7 @@ class CustomerDeliveryAddress {
         'label': label,
         'area': area,
         'street': street,
+        'landmark': landmark,
         if (lat != null) 'lat': lat,
         if (lng != null) 'lng': lng,
       };
@@ -75,6 +79,7 @@ class CartLineItem {
         itemId: itemId,
         qty: qty,
         selectedOptions: selectedOptionIds,
+        itemNote: itemNote,
       );
 }
 
@@ -98,44 +103,44 @@ class CartPricingPreview {
 
 /// SOLID Customer ViewModel:
 /// Depends strictly on injected [ServerConfigController], [AuthGateway],
-/// [CustomerCatalogAndOrderGateway], and [DiagnosticsLogger] — zero direct HTTP calls.
-class CustomerViewModel extends ChangeNotifier {
-  static const List<VoucherModel> _fallbackVouchers = <VoucherModel>[
-    VoucherModel(
-      code: 'SAVE15',
-      badgeAr: '15%',
-      titleAr: 'خصم 15% على الطلب',
-      subtitleAr: 'حد أدنى للطلب 300 جنيه',
-      discountType: 'percent',
-      discountValue: 15,
-      minSubtotalPiasters: 30000,
-      maxDiscountPiasters: 15000,
+/// [CustomerCatalogAndOrderGateway], optional [RealtimeEventsGateway],
+/// and [DiagnosticsLogger] — zero direct HTTP calls.
+class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
+  static const List<CategoryModel> _baseQadoraCategories = <CategoryModel>[
+    CategoryModel(
+      id: 'koshary',
+      nameAr: 'كشري',
+      nameEn: 'Koshary',
+      iconKey: 'koshary',
+      tintHex: '#5E2299',
     ),
-    VoucherModel(
-      code: 'FREE30',
-      badgeAr: 'مجاني',
-      titleAr: 'توصيل مجاني بالكامل',
-      subtitleAr: 'حد أدنى للطلب 250 جنيه',
-      discountType: 'free_delivery',
-      discountValue: 100,
-      minSubtotalPiasters: 25000,
-      maxDiscountPiasters: 10000,
+    CategoryModel(
+      id: 'tagine',
+      nameAr: 'طواجن',
+      nameEn: 'Tagines',
+      iconKey: 'tagine',
+      tintHex: '#EA9508',
     ),
-    VoucherModel(
-      code: 'FOODIE30',
-      badgeAr: '30%',
-      titleAr: 'خصم 30% للطلبات الكبيرة',
-      subtitleAr: 'للطلبات فوق 600 جنيه (حد أقصى 250 جنيه)',
-      discountType: 'percent',
-      discountValue: 30,
-      minSubtotalPiasters: 60000,
-      maxDiscountPiasters: 25000,
+    CategoryModel(
+      id: 'crepe',
+      nameAr: 'كريبات',
+      nameEn: 'Crepes',
+      iconKey: 'crepe',
+      tintHex: '#FAAE09',
+    ),
+    CategoryModel(
+      id: 'pizza',
+      nameAr: 'بيتزا',
+      nameEn: 'Pizza',
+      iconKey: 'pizza',
+      tintHex: '#342F50',
     ),
   ];
 
   final ServerConfigController config;
   final AuthGateway authGateway;
   final CustomerCatalogAndOrderGateway customerGateway;
+  final RealtimeEventsGateway? eventsGateway;
   final DiagnosticsLogger logger;
   final bool enablePeriodicOrderRefresh;
 
@@ -143,7 +148,9 @@ class CustomerViewModel extends ChangeNotifier {
   bool _loadingCatalog = false;
   bool _loadingOrders = false;
   bool _submittingOrder = false;
+  bool _cancellingOrder = false;
   bool _autoRefreshOrders = true;
+  bool _appInForeground = true;
 
   String _selectedCategoryId = 'all';
   String _searchQuery = '';
@@ -172,8 +179,9 @@ class CustomerViewModel extends ChangeNotifier {
   int _idempotencySeq = 0;
   int _cartSeq = 0;
   int _addressSeq = 0;
+  int _lastEventCursor = 0;
 
-  Timer? _pollTimer;
+  Timer? _eventSyncTimer;
   bool _disposed = false;
 
   // Per-tab first-entry stagger registries so scrolling never re-hides items
@@ -185,10 +193,23 @@ class CustomerViewModel extends ChangeNotifier {
     required this.config,
     required this.authGateway,
     required this.customerGateway,
+    this.eventsGateway,
     required this.logger,
     this.enablePeriodicOrderRefresh = true,
   }) {
     config.addListener(_onConfigChanged);
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    if (_appInForeground == active) return;
+    _appInForeground = active;
+    _syncRealtimeFeed();
+    if (active && isLoggedIn) {
+      unawaited(refreshOrdersAndNotifications(silent: true));
+    }
   }
 
   @override
@@ -203,7 +224,7 @@ class CustomerViewModel extends ChangeNotifier {
       return;
     }
     if (!config.isLoggedIn) {
-      _stopPolling();
+      _stopRealtimeFeed();
     }
     notifyListeners();
   }
@@ -211,7 +232,8 @@ class CustomerViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _stopPolling();
+    _stopRealtimeFeed();
+    WidgetsBinding.instance.removeObserver(this);
     config.removeListener(_onConfigChanged);
     super.dispose();
   }
@@ -227,6 +249,7 @@ class CustomerViewModel extends ChangeNotifier {
   bool get loadingCatalog => _loadingCatalog;
   bool get loadingOrders => _loadingOrders;
   bool get submittingOrder => _submittingOrder;
+  bool get cancellingOrder => _cancellingOrder;
   bool get autoRefreshOrders => _autoRefreshOrders;
 
   String get selectedCategoryId => _selectedCategoryId;
@@ -246,15 +269,17 @@ class CustomerViewModel extends ChangeNotifier {
   List<BranchCandidateModel> get branchCandidates =>
       _routing?.candidates ?? const <BranchCandidateModel>[];
 
-  List<CategoryModel> get categories =>
-      _routing?.menu.categories ?? const <CategoryModel>[];
+  List<CategoryModel> get categories {
+    final serverCats = _routing?.menu.categories ?? const <CategoryModel>[];
+    return serverCats.isNotEmpty ? serverCats : _baseQadoraCategories;
+  }
+
   List<MenuItemModel> get allMenuItems =>
       _routing?.menu.items ?? const <MenuItemModel>[];
 
-  List<VoucherModel> get availableVouchers {
-    final serverList = _routing?.menu.vouchers ?? const <VoucherModel>[];
-    return serverList.isNotEmpty ? serverList : _fallbackVouchers;
-  }
+  /// Returns ONLY real server vouchers (zero invented automatic discounts).
+  List<VoucherModel> get availableVouchers =>
+      _routing?.menu.vouchers ?? const <VoucherModel>[];
 
   List<OrderModel> get orders => List<OrderModel>.unmodifiable(_orders);
   List<AppNotificationModel> get notifications =>
@@ -268,7 +293,8 @@ class CustomerViewModel extends ChangeNotifier {
       .where(
         (o) =>
             o.status != OrderStatus.delivered &&
-            o.status != OrderStatus.cancelled,
+            o.status != OrderStatus.cancelled &&
+            o.status != OrderStatus.returnedToBranch,
       )
       .length;
 
@@ -432,7 +458,7 @@ class CustomerViewModel extends ChangeNotifier {
         refreshRoutingAndMenu(silent: true),
         refreshOrdersAndNotifications(silent: true),
       ]);
-      _syncPolling();
+      _syncRealtimeFeed();
     }
   }
 
@@ -455,10 +481,15 @@ class CustomerViewModel extends ChangeNotifier {
       _autoRefreshOrders = prefs.getBool('p1_customer_auto_refresh') ?? true;
       _claimedVoucherCodes
         ..clear()
-        ..addAll(prefs.getStringList('p1_customer_claimed_vouchers') ?? const <String>[]);
+        ..addAll(
+          prefs.getStringList('p1_customer_claimed_vouchers') ??
+              const <String>[],
+        );
       _usedVoucherCodes
         ..clear()
-        ..addAll(prefs.getStringList('p1_customer_used_vouchers') ?? const <String>[]);
+        ..addAll(
+          prefs.getStringList('p1_customer_used_vouchers') ?? const <String>[],
+        );
       final savedVoucher = prefs.getString('p1_customer_active_voucher');
       if (savedVoucher != null &&
           savedVoucher.isNotEmpty &&
@@ -511,27 +542,66 @@ class CustomerViewModel extends ChangeNotifier {
     }
   }
 
-  void _syncPolling() {
-    _stopPolling();
-    if (!enablePeriodicOrderRefresh || !isLoggedIn || !_autoRefreshOrders) {
+  void _syncRealtimeFeed() {
+    _stopRealtimeFeed();
+    if (!enablePeriodicOrderRefresh ||
+        !isLoggedIn ||
+        !_autoRefreshOrders ||
+        !_appInForeground) {
       return;
     }
-    _pollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-      if (isLoggedIn && !_loadingOrders) {
-        refreshOrdersAndNotifications(silent: true);
+    // Lightweight cursor-based event feed check when active orders exist; calmer interval otherwise.
+    final interval = activeOrdersCount > 0
+        ? const Duration(seconds: 10)
+        : const Duration(seconds: 35);
+    _eventSyncTimer = Timer.periodic(interval, (_) {
+      if (isLoggedIn && !_loadingOrders && _appInForeground) {
+        unawaited(_pumpEventCursorOrOrders());
       }
     });
   }
 
-  void _stopPolling() {
-    _pollTimer?.cancel();
-    _pollTimer = null;
+  Future<void> _pumpEventCursorOrOrders() async {
+    final gw = eventsGateway;
+    if (gw != null) {
+      try {
+        final feed = await gw.fetchEventsFeed(sinceSeq: _lastEventCursor);
+        if (feed.events.isNotEmpty) {
+          final hadInitialCursor = _lastEventCursor > 0;
+          _lastEventCursor = feed.latestSeq;
+          await refreshOrdersAndNotifications(silent: true);
+          if (hadInitialCursor) {
+            final urgent = feed.events.any(
+              (e) =>
+                  e.eventType.contains('failed') ||
+                  e.eventType.contains('cancelled'),
+            );
+            unawaited(
+              QadoraAlertCue.play(
+                urgent ? 'alert_warning' : 'order_update',
+              ),
+            );
+          }
+        } else if (feed.latestSeq > _lastEventCursor) {
+          _lastEventCursor = feed.latestSeq;
+        }
+        return;
+      } catch (_) {
+        // Fall through to orders refresh if event endpoint fails transiently
+      }
+    }
+    await refreshOrdersAndNotifications(silent: true);
+  }
+
+  void _stopRealtimeFeed() {
+    _eventSyncTimer?.cancel();
+    _eventSyncTimer = null;
   }
 
   Future<void> setAutoRefreshOrders(bool enabled) async {
     _autoRefreshOrders = enabled;
     await _persistLocalState();
-    _syncPolling();
+    _syncRealtimeFeed();
     notifyListeners();
   }
 
@@ -555,7 +625,7 @@ class CustomerViewModel extends ChangeNotifier {
       refreshRoutingAndMenu(silent: true),
       refreshOrdersAndNotifications(silent: true),
     ]);
-    _syncPolling();
+    _syncRealtimeFeed();
     notifyListeners();
   }
 
@@ -577,11 +647,13 @@ class CustomerViewModel extends ChangeNotifier {
       refreshRoutingAndMenu(silent: true),
       refreshOrdersAndNotifications(silent: true),
     ]);
-    _syncPolling();
+    _syncRealtimeFeed();
     notifyListeners();
   }
 
-  Future<OtpChallengeResponse> requestIdentityOtp({String? phoneOverride}) async {
+  Future<OtpChallengeResponse> requestIdentityOtp({
+    String? phoneOverride,
+  }) async {
     final phone = P1Formatters.toWesternDigits(
       (phoneOverride ?? currentUser?.phone ?? '').trim(),
     );
@@ -627,13 +699,14 @@ class CustomerViewModel extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    _stopPolling();
+    _stopRealtimeFeed();
     _cart.clear();
     _orders = <OrderModel>[];
     _notifications = <AppNotificationModel>[];
     _lastPlacedOrder = null;
     _pendingCheckoutIdempotencyKey = null;
     _pendingCheckoutFingerprint = null;
+    _lastEventCursor = 0;
     await config.clearSession();
     notifyListeners();
   }
@@ -674,12 +747,11 @@ class CustomerViewModel extends ChangeNotifier {
       _routing = resolved;
       _catalogErrorAr = null;
       if (_selectedCategoryId != 'all' &&
-          !resolved.menu.categories.any((c) => c.id == _selectedCategoryId)) {
+          !categories.any((c) => c.id == _selectedCategoryId)) {
         _selectedCategoryId = 'all';
       }
     } on ApiException catch (e) {
       if (_manualBranchId != null) {
-        // If manual branch became ineligible, fall back to automatic server routing
         logger.warn(
           DiagCategory.routing,
           'تعذر التوجيه اليدوي للفرع $_manualBranchId',
@@ -776,12 +848,14 @@ class CustomerViewModel extends ChangeNotifier {
     required String label,
     required String area,
     required String street,
+    String landmark = '',
     double? lat,
     double? lng,
   }) async {
     final cleanLabel = label.trim().isEmpty ? 'عنواني' : label.trim();
     final cleanArea = area.trim();
     final cleanStreet = street.trim();
+    final cleanLandmark = landmark.trim();
 
     CustomerDeliveryAddress saved;
     if (existingId != null) {
@@ -791,6 +865,7 @@ class CustomerViewModel extends ChangeNotifier {
         label: cleanLabel,
         area: cleanArea,
         street: cleanStreet,
+        landmark: cleanLandmark,
         lat: lat,
         lng: lng,
       );
@@ -806,6 +881,7 @@ class CustomerViewModel extends ChangeNotifier {
         label: cleanLabel,
         area: cleanArea,
         street: cleanStreet,
+        landmark: cleanLandmark,
         lat: lat,
         lng: lng,
       );
@@ -874,7 +950,8 @@ class CustomerViewModel extends ChangeNotifier {
           itemId: item.id,
           categoryId: item.categoryId,
           nameAr: item.nameAr,
-          modsSummaryAr: modsSummaryAr.trim().isEmpty ? 'عادي' : modsSummaryAr.trim(),
+          modsSummaryAr:
+              modsSummaryAr.trim().isEmpty ? 'عادي' : modsSummaryAr.trim(),
           selectedOptionIds: sortedOpts,
           unitPricePiasters: unitPricePiasters,
           qty: qty,
@@ -894,11 +971,14 @@ class CustomerViewModel extends ChangeNotifier {
     var deltaPiasters = 0;
 
     for (final grp in item.options) {
-      if (grp.isRequired && grp.choices.isNotEmpty) {
-        final first = grp.choices.first;
-        selectedIds.add(first.id);
-        labels.add(first.nameAr);
-        deltaPiasters += first.deltaPiasters;
+      final needed = grp.minSelect;
+      if (needed > 0) {
+        final avail = grp.choices.where((c) => c.isAvailable).take(needed);
+        for (final choice in avail) {
+          selectedIds.add(choice.id);
+          labels.add(choice.nameAr);
+          deltaPiasters += choice.deltaPiasters;
+        }
       }
     }
 
@@ -968,17 +1048,19 @@ class CustomerViewModel extends ChangeNotifier {
     required String label,
     required String area,
     required String street,
+    required String landmark,
     required double? lat,
     required double? lng,
     required String? appliedVoucher,
-    required String combinedNote,
+    required String orderNote,
   }) {
     final itemsPart = _cart
         .map(
-          (c) => '${c.itemId}:${c.qty}:${c.selectedOptionIds.join(",")}',
+          (c) =>
+              '${c.itemId}:${c.qty}:${c.selectedOptionIds.join(",")}:${c.itemNote}',
         )
         .join('|');
-    return '$itemsPart::${_manualBranchId ?? "auto"}::${appliedVoucher ?? "none"}::$label::$area::$street::${lat ?? ""}::${lng ?? ""}::$combinedNote';
+    return '$itemsPart::${_manualBranchId ?? "auto"}::${appliedVoucher ?? "none"}::$label::$area::$street::$landmark::${lat ?? ""}::${lng ?? ""}::$orderNote';
   }
 
   void _invalidateCheckoutIdempotencyIfChanged() {
@@ -992,6 +1074,7 @@ class CustomerViewModel extends ChangeNotifier {
     required String label,
     required String area,
     required String street,
+    String landmark = '',
     double? lat,
     double? lng,
     String? appliedVoucher,
@@ -1001,10 +1084,11 @@ class CustomerViewModel extends ChangeNotifier {
       label: label,
       area: area,
       street: street,
+      landmark: landmark,
       lat: lat,
       lng: lng,
       appliedVoucher: appliedVoucher,
-      combinedNote: combinedNote,
+      orderNote: combinedNote,
     );
     if (_pendingCheckoutIdempotencyKey != null &&
         _pendingCheckoutFingerprint == fingerprint) {
@@ -1012,7 +1096,7 @@ class CustomerViewModel extends ChangeNotifier {
     }
     _idempotencySeq++;
     final nextKey =
-        'idem_p1_${DateTime.now().millisecondsSinceEpoch}_$_idempotencySeq';
+        'idem_qd_${DateTime.now().millisecondsSinceEpoch}_$_idempotencySeq';
     _pendingCheckoutIdempotencyKey = nextKey;
     _pendingCheckoutFingerprint = fingerprint;
     return nextKey;
@@ -1022,6 +1106,7 @@ class CustomerViewModel extends ChangeNotifier {
     String? inlineLabel,
     String? inlineArea,
     String? inlineStreet,
+    String? inlineLandmark,
   }) async {
     if (_cart.isEmpty) {
       throw const ApiException(
@@ -1035,6 +1120,7 @@ class CustomerViewModel extends ChangeNotifier {
     final label = (addr?.label ?? inlineLabel ?? 'البيت').trim();
     final area = (addr?.area ?? inlineArea ?? '').trim();
     final street = (addr?.street ?? inlineStreet ?? '').trim();
+    final landmark = (addr?.landmark ?? inlineLandmark ?? '').trim();
 
     if (street.isEmpty) {
       throw const ApiException(
@@ -1045,23 +1131,17 @@ class CustomerViewModel extends ChangeNotifier {
     }
 
     final preview = pricingPreview;
-    final itemNotes = _cart
-        .where((c) => c.itemNote.isNotEmpty)
-        .map((c) => '${c.nameAr}: ${c.itemNote}')
-        .toList();
-    final combinedNote = <String>[
-      if (_customerOrderNote.trim().isNotEmpty) _customerOrderNote.trim(),
-      ...itemNotes,
-    ].join(' | ');
+    final orderNote = _customerOrderNote.trim();
 
     final idempotencyKey = ensureCheckoutIdempotencyKey(
       label: label.isEmpty ? 'البيت' : label,
       area: area,
       street: street,
+      landmark: landmark,
       lat: addr?.lat,
       lng: addr?.lng,
       appliedVoucher: preview.appliedVoucherCode,
-      combinedNote: combinedNote,
+      combinedNote: orderNote,
     );
 
     _submittingOrder = true;
@@ -1076,13 +1156,13 @@ class CustomerViewModel extends ChangeNotifier {
         label: label.isEmpty ? 'البيت' : label,
         area: area,
         street: street,
+        landmark: landmark,
         manualBranchId: _manualBranchId,
         voucherCode: preview.appliedVoucherCode,
-        customerNote: combinedNote,
+        customerNote: orderNote,
         items: _cart.map((c) => c.toOrderInput()).toList(),
       );
 
-      // Persist inline address if customer had no saved address yet
       if (addr == null && street.isNotEmpty) {
         _addressSeq++;
         final autoSaved = CustomerDeliveryAddress(
@@ -1090,6 +1170,7 @@ class CustomerViewModel extends ChangeNotifier {
           label: label.isEmpty ? 'البيت' : label,
           area: area,
           street: street,
+          landmark: landmark,
         );
         _addresses.add(autoSaved);
         _activeAddressId = autoSaved.id;
@@ -1114,6 +1195,7 @@ class CustomerViewModel extends ChangeNotifier {
 
       await _persistLocalState();
       _submittingOrder = false;
+      _syncRealtimeFeed();
       notifyListeners();
 
       unawaited(refreshOrdersAndNotifications(silent: true));
@@ -1126,6 +1208,56 @@ class CustomerViewModel extends ChangeNotifier {
     } catch (e) {
       _checkoutErrorAr = 'تعذر إرسال الطلب: $e';
       _submittingOrder = false;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// Atomic customer cancellation allowed ONLY while order is `pending_acceptance`.
+  /// Restores any voucher used on that order so the customer can reuse it.
+  Future<OrderModel> cancelOrderBeforeAccept(
+    String orderId, {
+    String reason = 'إلغاء من العميل قبل قبول الفرع',
+  }) async {
+    _cancellingOrder = true;
+    _ordersErrorAr = null;
+    notifyListeners();
+
+    try {
+      final cancelled = await customerGateway.cancelOrder(
+        orderId: orderId,
+        reason: reason,
+      );
+
+      if (cancelled.voucherCode != null && cancelled.voucherCode!.isNotEmpty) {
+        _usedVoucherCodes.remove(cancelled.voucherCode!.toUpperCase());
+        await _persistLocalState();
+      }
+
+      final idx = _orders.indexWhere((o) => o.id == orderId);
+      if (idx != -1) {
+        final copy = List<OrderModel>.from(_orders);
+        copy[idx] = cancelled;
+        _orders = copy;
+      } else {
+        _orders = <OrderModel>[cancelled, ..._orders];
+      }
+
+      _cancellingOrder = false;
+      _syncRealtimeFeed();
+      notifyListeners();
+      unawaited(refreshOrdersAndNotifications(silent: true));
+      return cancelled;
+    } on ApiException catch (e) {
+      _ordersErrorAr = e.messageAr;
+      _cancellingOrder = false;
+      // Refresh order detail so UI reflects if branch already accepted in the race
+      unawaited(refreshOrderDetail(orderId));
+      notifyListeners();
+      rethrow;
+    } catch (e) {
+      _ordersErrorAr = 'تعذر إلغاء الطلب: $e';
+      _cancellingOrder = false;
       notifyListeners();
       rethrow;
     }
@@ -1153,6 +1285,7 @@ class CustomerViewModel extends ChangeNotifier {
       _orders = results[0] as List<OrderModel>;
       _notifications = results[1] as List<AppNotificationModel>;
       _ordersErrorAr = null;
+      _syncRealtimeFeed();
     } on ApiException catch (e) {
       _ordersErrorAr = e.messageAr;
     } catch (e) {
