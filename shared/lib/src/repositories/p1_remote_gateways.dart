@@ -341,8 +341,9 @@ BranchMenuBundle _parseMenuBundle(Map<String, dynamic> res) {
 
 class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
   final P1HttpClient client;
+  String _lastLocationQuoteId = '';
 
-  const RemoteCustomerGateway(this.client);
+  RemoteCustomerGateway(this.client);
 
   @override
   Future<List<BranchModel>> listBranches() async {
