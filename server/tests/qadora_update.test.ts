@@ -25,10 +25,13 @@ async function harness(overrides: Partial<AppConfig> = {}) {
   await db.execScript(readMigration('0002_seed.sql'));
   await db.execScript(readMigration('0003_qadora_production_upgrade.sql'));
   await db.execScript(readMigration('0004_qadora_realtime_security_perf.sql'));
+  await db.execScript(readMigration('0005_courier_registration_codes.sql'));
+  await db.execScript(readMigration('0006_location_geofence.sql'));
+  await db.execScript(readMigration('0007_sla_realtime_events.sql'));
 
   const app = createApp(db, {
     jwtSecret: `qadora_update_secret_${crypto.randomUUID()}_${crypto.randomUUID()}`,
-    slaAcceptSeconds: 180,
+    slaAcceptSeconds: 600,
     autoTransferSeconds: 300,
     demoOtpHint: false,
     allowDemoSeed: false,
@@ -198,6 +201,7 @@ test('Event visibility: owner/customer/branch/courier rules fail closed', () => 
     titleAr: 'جاهز',
     bodyAr: 'جاهز',
     soundKey: 'ready_pickup',
+    data: { orderStatus: 'ready' },
     createdAt: NOW,
   };
   assert.equal(isEventVisibleToViewer(base, { id: 'o', role: 'owner', branchId: null, isOnline: true }), true);

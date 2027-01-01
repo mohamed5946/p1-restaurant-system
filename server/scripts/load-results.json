@@ -1,0 +1,309 @@
+{
+  "generatedAt": "2027-01-01T10:57:08.969Z",
+  "environment": "isolated in-memory SQLite + in-process app.handle (no network, no production)",
+  "concurrency": 25,
+  "realtimeSubscribers": 50,
+  "stages": [
+    {
+      "stage": "stage1-100-in-10s",
+      "targetOrders": 100,
+      "targetDurationSec": 10,
+      "actualDurationSec": 9.9,
+      "ordersCreated": 100,
+      "ordersDelivered": 100,
+      "totalRequests": 500,
+      "totalErrors": 0,
+      "errorRatePct": 0,
+      "errorsByCode": {},
+      "ops": {
+        "create_order": {
+          "requests": 100,
+          "errors": 0,
+          "p50Ms": 3.6,
+          "p95Ms": 8,
+          "p99Ms": 13.7,
+          "maxMs": 29
+        },
+        "accept": {
+          "requests": 100,
+          "errors": 0,
+          "p50Ms": 2.3,
+          "p95Ms": 5.9,
+          "p99Ms": 8.7,
+          "maxMs": 24
+        },
+        "ready": {
+          "requests": 100,
+          "errors": 0,
+          "p50Ms": 2,
+          "p95Ms": 3.8,
+          "p99Ms": 5.5,
+          "maxMs": 7
+        },
+        "pickup": {
+          "requests": 100,
+          "errors": 0,
+          "p50Ms": 1.8,
+          "p95Ms": 3.8,
+          "p99Ms": 6.4,
+          "maxMs": 9
+        },
+        "deliver": {
+          "requests": 100,
+          "errors": 0,
+          "p50Ms": 2,
+          "p95Ms": 6,
+          "p99Ms": 7.1,
+          "maxMs": 10
+        }
+      },
+      "realtimeEvents": 500,
+      "realtimeSimulatedDeliveries": 25000,
+      "db": {
+        "totalOrders": 100,
+        "distinctOrderNumbers": 100,
+        "distinctIdempotencyKeys": 100,
+        "deliveredOrders": 100
+      }
+    },
+    {
+      "stage": "stage2-500-in-60s",
+      "targetOrders": 500,
+      "targetDurationSec": 60,
+      "actualDurationSec": 59.9,
+      "ordersCreated": 500,
+      "ordersDelivered": 500,
+      "totalRequests": 2500,
+      "totalErrors": 0,
+      "errorRatePct": 0,
+      "errorsByCode": {},
+      "ops": {
+        "create_order": {
+          "requests": 500,
+          "errors": 0,
+          "p50Ms": 3.4,
+          "p95Ms": 8.2,
+          "p99Ms": 14.3,
+          "maxMs": 18
+        },
+        "accept": {
+          "requests": 500,
+          "errors": 0,
+          "p50Ms": 1.9,
+          "p95Ms": 4.7,
+          "p99Ms": 12,
+          "maxMs": 25
+        },
+        "ready": {
+          "requests": 500,
+          "errors": 0,
+          "p50Ms": 1.8,
+          "p95Ms": 3.6,
+          "p99Ms": 8.7,
+          "maxMs": 23
+        },
+        "pickup": {
+          "requests": 500,
+          "errors": 0,
+          "p50Ms": 1.6,
+          "p95Ms": 4.4,
+          "p99Ms": 8.2,
+          "maxMs": 18
+        },
+        "deliver": {
+          "requests": 500,
+          "errors": 0,
+          "p50Ms": 1.9,
+          "p95Ms": 5,
+          "p99Ms": 8.3,
+          "maxMs": 39
+        }
+      },
+      "realtimeEvents": 2500,
+      "realtimeSimulatedDeliveries": 125000,
+      "db": {
+        "totalOrders": 600,
+        "distinctOrderNumbers": 600,
+        "distinctIdempotencyKeys": 600,
+        "deliveredOrders": 600
+      }
+    },
+    {
+      "stage": "stage3-1000-in-60s",
+      "targetOrders": 1000,
+      "targetDurationSec": 60,
+      "actualDurationSec": 60,
+      "ordersCreated": 1000,
+      "ordersDelivered": 1000,
+      "totalRequests": 5000,
+      "totalErrors": 0,
+      "errorRatePct": 0,
+      "errorsByCode": {},
+      "ops": {
+        "create_order": {
+          "requests": 1000,
+          "errors": 0,
+          "p50Ms": 3.4,
+          "p95Ms": 5.9,
+          "p99Ms": 9.4,
+          "maxMs": 12
+        },
+        "accept": {
+          "requests": 1000,
+          "errors": 0,
+          "p50Ms": 1.9,
+          "p95Ms": 7.8,
+          "p99Ms": 10.5,
+          "maxMs": 18
+        },
+        "ready": {
+          "requests": 1000,
+          "errors": 0,
+          "p50Ms": 1.8,
+          "p95Ms": 3.5,
+          "p99Ms": 5.6,
+          "maxMs": 23
+        },
+        "pickup": {
+          "requests": 1000,
+          "errors": 0,
+          "p50Ms": 1.6,
+          "p95Ms": 3.4,
+          "p99Ms": 6.2,
+          "maxMs": 17
+        },
+        "deliver": {
+          "requests": 1000,
+          "errors": 0,
+          "p50Ms": 1.9,
+          "p95Ms": 8,
+          "p99Ms": 10.5,
+          "maxMs": 17
+        }
+      },
+      "realtimeEvents": 5000,
+      "realtimeSimulatedDeliveries": 250000,
+      "db": {
+        "totalOrders": 1600,
+        "distinctOrderNumbers": 1600,
+        "distinctIdempotencyKeys": 1600,
+        "deliveredOrders": 1600
+      }
+    },
+    {
+      "stage": "stage4-2000-in-300s-sustained",
+      "targetOrders": 2000,
+      "targetDurationSec": 300,
+      "actualDurationSec": 300.3,
+      "ordersCreated": 2000,
+      "ordersDelivered": 2000,
+      "totalRequests": 10625,
+      "totalErrors": 0,
+      "errorRatePct": 0,
+      "errorsByCode": {},
+      "ops": {
+        "branches": {
+          "requests": 149,
+          "errors": 0,
+          "p50Ms": 1,
+          "p95Ms": 1.5,
+          "p99Ms": 7.7,
+          "maxMs": 8
+        },
+        "menu": {
+          "requests": 149,
+          "errors": 0,
+          "p50Ms": 2.2,
+          "p95Ms": 3.9,
+          "p99Ms": 9.6,
+          "maxMs": 11
+        },
+        "dashboard": {
+          "requests": 149,
+          "errors": 0,
+          "p50Ms": 10.7,
+          "p95Ms": 15.7,
+          "p99Ms": 20.4,
+          "maxMs": 34
+        },
+        "events_feed": {
+          "requests": 149,
+          "errors": 0,
+          "p50Ms": 10.4,
+          "p95Ms": 14.8,
+          "p99Ms": 21.3,
+          "maxMs": 34
+        },
+        "create_order": {
+          "requests": 2000,
+          "errors": 0,
+          "p50Ms": 3.5,
+          "p95Ms": 5.7,
+          "p99Ms": 10.6,
+          "maxMs": 19
+        },
+        "accept": {
+          "requests": 2000,
+          "errors": 0,
+          "p50Ms": 1.9,
+          "p95Ms": 4.8,
+          "p99Ms": 8.9,
+          "maxMs": 17
+        },
+        "ready": {
+          "requests": 2000,
+          "errors": 0,
+          "p50Ms": 1.7,
+          "p95Ms": 3.1,
+          "p99Ms": 8.8,
+          "maxMs": 14
+        },
+        "pickup": {
+          "requests": 2000,
+          "errors": 0,
+          "p50Ms": 1.6,
+          "p95Ms": 2.9,
+          "p99Ms": 6.3,
+          "maxMs": 16
+        },
+        "deliver": {
+          "requests": 2000,
+          "errors": 0,
+          "p50Ms": 1.9,
+          "p95Ms": 4.1,
+          "p99Ms": 9.2,
+          "maxMs": 29
+        },
+        "orders_list": {
+          "requests": 29,
+          "errors": 0,
+          "p50Ms": 14.7,
+          "p95Ms": 23.8,
+          "p99Ms": 29,
+          "maxMs": 29
+        }
+      },
+      "realtimeEvents": 10000,
+      "realtimeSimulatedDeliveries": 500000,
+      "db": {
+        "totalOrders": 3600,
+        "distinctOrderNumbers": 3600,
+        "distinctIdempotencyKeys": 3600,
+        "deliveredOrders": 3600
+      }
+    }
+  ],
+  "realtimeEventTypes": {
+    "order_created": 3600,
+    "order_accepted": 3600,
+    "order_ready": 3600,
+    "order_picked_up": 3600,
+    "order_delivered": 3600
+  },
+  "finalDb": {
+    "totalOrders": 3600,
+    "distinctOrderNumbers": 3600,
+    "deliveredOrders": 3600,
+    "notDeliveredOrders": 0
+  }
+}

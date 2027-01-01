@@ -201,15 +201,32 @@ class ThermalReceiptPreviewDialog extends StatelessWidget {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: RestaurantBrand.cardBorder),
                       ),
-                      child: SelectableText(
-                        previewText,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // Receipt logo (preview only; the thermal
+                          // ESC/POS text receipt below is unchanged).
+                          Center(
+                            child: Image.asset(
+                              'assets/brand/qadora_receipt_logo_256.png',
+                              height: 72,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, _, _) =>
+                                  const SizedBox.shrink(),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          SelectableText(
+                            previewText,
                         style: const TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 12.8,
                           height: 1.55,
                           fontWeight: FontWeight.w700,
-                          color: RestaurantBrand.ink,
-                        ),
+                              color: RestaurantBrand.ink,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),

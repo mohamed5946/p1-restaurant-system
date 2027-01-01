@@ -30,6 +30,7 @@ Future<void> main() async {
   final authGateway = RemoteAuthGateway(httpClient);
   final branchGateway = RemoteBranchGateway(httpClient);
   final ownerGateway = RemoteOwnerAdminGateway(httpClient);
+  final courierCodeGateway = RemoteCourierRegistrationCodeGateway(httpClient);
   final eventsGateway = RemoteRealtimeEventsGateway(httpClient);
 
   final printerService = TcpEscPosPrinterService(logger: logger);
@@ -44,6 +45,7 @@ Future<void> main() async {
     authGateway: authGateway,
     branchGateway: branchGateway,
     ownerGateway: ownerGateway,
+    courierCodeGateway: courierCodeGateway,
     eventsGateway: eventsGateway,
     spooler: spooler,
     logger: logger,

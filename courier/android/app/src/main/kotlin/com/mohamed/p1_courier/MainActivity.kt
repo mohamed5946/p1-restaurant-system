@@ -65,6 +65,16 @@ class MainActivity : FlutterActivity() {
                             showUrgentNotification(title, body, orderId)
                             result.success(true)
                         }
+                        "startOrderAlert" -> {
+                            val title = call.argument<String>("title") ?: "قدورة — طلب جديد"
+                            val body = call.argument<String>("body") ?: ""
+                            OrderAlertService.start(this, title, body)
+                            result.success(true)
+                        }
+                        "stopOrderAlert" -> {
+                            OrderAlertService.stop(this)
+                            result.success(true)
+                        }
                         else -> result.notImplemented()
                     }
                 } catch (e: Exception) {
@@ -104,7 +114,7 @@ class MainActivity : FlutterActivity() {
             Notification.Builder(this)
         }
         val notification = builder
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_qadora)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))

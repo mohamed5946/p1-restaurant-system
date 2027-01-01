@@ -10,10 +10,14 @@ class ApiException implements Exception {
   final String code;
   final String messageAr;
 
+  /// Full decoded error payload (e.g. geofence distance/accuracy details).
+  final Map<String, dynamic> details;
+
   const ApiException({
     required this.statusCode,
     required this.code,
     required this.messageAr,
+    this.details = const <String, dynamic>{},
   });
 
   bool get requiresOtpVerification => code == 'OTP_VERIFICATION_REQUIRED';
@@ -255,6 +259,7 @@ class P1HttpClient {
         statusCode: raw.statusCode,
         code: errCode,
         messageAr: errMsg,
+        details: decoded,
       );
     } on ApiException {
       rethrow;

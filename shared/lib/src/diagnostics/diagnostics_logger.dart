@@ -87,11 +87,11 @@ class SecretRedactor {
     r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',
   );
   static final RegExp _sensitiveJsonFieldRegex = RegExp(
-    r'"(password|token|jwt|secret|bootstrapSecret|authorization|delivery_pin|deliveryPin|pin|code|demoCode)"\s*:\s*"[^"]*"',
+    r'"(password|token|jwt|secret|bootstrapSecret|authorization|delivery_pin|deliveryPin|pin|code|demoCode|courierRegistrationCode)"\s*:\s*"[^"]*"',
     caseSensitive: false,
   );
   static final RegExp _sensitiveKeyValRegex = RegExp(
-    r'(password|token|secret|api_key|apikey|pin|otp)=([^&\s]+)',
+    r'(password|token|secret|api_key|apikey|pin|otp|courierRegistrationCode)=([^&\s]+)',
     caseSensitive: false,
   );
   static final RegExp _urlHostRegex = RegExp(

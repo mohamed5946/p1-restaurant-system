@@ -11,12 +11,18 @@ class RestaurantViewModel extends ChangeNotifier {
   final AuthGateway authGateway;
   final BranchOperationsGateway branchGateway;
   final OwnerAdminGateway ownerGateway;
+  final CourierRegistrationCodeGateway? courierCodeGateway;
   final RealtimeEventsGateway? eventsGateway;
   final ReceiptSpoolerController spooler;
   final ProductImageService imageService;
   final DiagnosticsLogger logger;
   final bool enableAutoPolling;
   final Duration pollingInterval;
+
+  /// Continuous loud ringer while >=1 order awaits branch acceptance
+  /// (10-minute approval window). Injectable for tests.
+  final OrderAlertRinger orderAlertRinger;
+  Timer? _approvalExpiryTimer;
 
   bool _disposed = false;
 
@@ -67,18 +73,32 @@ class RestaurantViewModel extends ChangeNotifier {
   OwnerDashboardModel? _ownerDashboard;
   bool _ownerIdentityVerified = false;
 
+  // Courier registration code (branch manager's rotating 4-digit code).
+  // The value lives only in memory for display — never logged/cached.
+  CourierRegistrationCode? _courierRegistrationCode;
+  String? _courierCodeBranchId;
+  bool _isLoadingCourierCode = false;
+  String? _courierCodeErrorAr;
+  Timer? _courierCodeExpiryTimer;
+
   RestaurantViewModel({
     required this.serverConfig,
     required this.authGateway,
     required this.branchGateway,
     required this.ownerGateway,
+    this.courierCodeGateway,
     required this.spooler,
     required this.logger,
     this.eventsGateway,
     ProductImageService? imageService,
+    OrderAlertRinger? orderAlertRinger,
     this.enableAutoPolling = true,
     this.pollingInterval = const Duration(seconds: 6),
-  }) : imageService = imageService ?? DefaultProductImageService() {
+  })  : imageService = imageService ?? DefaultProductImageService(),
+        orderAlertRinger = orderAlertRinger ??
+            OrderAlertRinger(NativeOrderAlertPlayer(
+              windowsWavAssetPath: 'assets/audio/qadora_order_alert.wav',
+            )) {
     serverConfig.addListener(_onServerConfigChanged);
   }
 
@@ -216,6 +236,22 @@ class RestaurantViewModel extends ChangeNotifier {
   }
 
   OwnerDashboardModel? get ownerDashboard => _ownerDashboard;
+
+  bool get canViewCourierRegistrationCode =>
+      canRoleViewCourierRegistrationCode(currentUser?.role);
+  CourierRegistrationCode? get courierRegistrationCode =>
+      _courierRegistrationCode;
+  bool get isLoadingCourierCode => _isLoadingCourierCode;
+  String? get courierCodeErrorAr => _courierCodeErrorAr;
+
+  /// Branch whose code is shown: owner selection (defaulting to the
+  /// managed/first branch); branch staff strictly their own branch.
+  String? get courierCodeBranchId => resolveCourierCodeBranchId(
+        role: currentUser?.role,
+        userBranchId: currentUser?.branchId,
+        selectedBranchId: _courierCodeBranchId ?? effectiveManageBranchId,
+        branchIds: _branches.map((b) => b.id).toList(),
+      );
   bool get ownerIdentityVerified =>
       _ownerIdentityVerified || (currentUser?.isSensitiveSessionActive() == true);
 
@@ -243,6 +279,44 @@ class RestaurantViewModel extends ChangeNotifier {
 
   bool isOrderBusy(String orderId) => _busyOrderIds.contains(orderId);
   bool isMenuItemBusy(String itemId) => _busyMenuItemIds.contains(itemId);
+
+
+  bool get isOrderAlertRinging => orderAlertRinger.isRinging;
+
+  /// Rings loudly/continuously while any order is pending acceptance;
+  /// stops immediately when the last one is accepted/rejected/expired/
+  /// cancelled (orders list no longer contains it) or on logout.
+  void _syncOrderAlert() {
+    final pending = isLoggedIn && (isOwner || isBranchStaff)
+        ? unacceptedOrders
+        : const <OrderModel>[];
+    _approvalExpiryTimer?.cancel();
+    _approvalExpiryTimer = null;
+    if (pending.isNotEmpty) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final deadlines = pending
+          .map((o) => o.acceptDeadlineAt)
+          .where((d) => d > nowMs)
+          .toList()
+        ..sort();
+      if (deadlines.isNotEmpty) {
+        // At the 10-minute expiry, refresh so an expired order stops
+        // the ring even if no realtime event arrived.
+        _approvalExpiryTimer = Timer(
+          Duration(milliseconds: deadlines.first - nowMs + 500),
+          () => unawaited(refreshAll(silent: true)),
+        );
+      }
+    }
+    unawaited(orderAlertRinger.sync(
+      activeIds: pending.map((o) => o.id).toSet(),
+      titleAr: pending.length > 1
+          ? 'قدورة — ${pending.length} طلبات بانتظار القبول'
+          : 'قدورة — طلب جديد بانتظار القبول',
+      bodyAr:
+          'اقبل أو ارفض الطلب من التطبيق — مهلة الاعتماد $kBranchApprovalWindowMinutes دقائق من وصول الطلب',
+    ));
+  }
 
   Future<void> bootstrap() async {
     // Instant paint from cache (branches/dashboard/orders/menu), then the
@@ -433,6 +507,8 @@ class RestaurantViewModel extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _approvalExpiryTimer?.cancel();
+    await orderAlertRinger.stop();
     await pushRegistrar.unregisterOnLogout();
     await _realtime?.stop(resetCursor: true);
     _orders = const <OrderModel>[];
@@ -446,6 +522,10 @@ class RestaurantViewModel extends ChangeNotifier {
     _bannerSuccessAr = null;
     _ownerIdentityVerified = false;
     _requiresOtpPrompt = false;
+    _courierCodeExpiryTimer?.cancel();
+    _courierRegistrationCode = null;
+    _courierCodeBranchId = null;
+    _courierCodeErrorAr = null;
     await serverConfig.clearSession();
     _notify();
   }
@@ -512,6 +592,11 @@ class RestaurantViewModel extends ChangeNotifier {
         spooler.syncFromBranch(manageBranch);
       }
       _notify(); // orders visible before menu/dashboard finish
+      if (canViewCourierRegistrationCode &&
+          _courierRegistrationCode == null &&
+          !_isLoadingCourierCode) {
+        unawaited(refreshCourierRegistrationCode());
+      }
 
       final manageId = effectiveManageBranchId;
       final secondWave = await Future.wait<Object?>(<Future<Object?>>[
@@ -1109,11 +1194,27 @@ class RestaurantViewModel extends ChangeNotifier {
 
   Future<BranchModel?> updateBranchSettings({
     required String branchId,
+    String? nameAr,
+    String? addressAr,
+    double? lat,
+    double? lng,
     bool? isOpen,
     int? maxActiveOrders,
     String? printerIp,
     int? printerPort,
   }) async {
+    // Branch staff may only edit their own branch; owner any branch.
+    if (isBranchStaff && currentUser?.branchId != branchId) {
+      _bannerErrorAr = 'تقدر تعدّل بيانات فرعك المسند بس';
+      _notify();
+      return null;
+    }
+    if ((lat == null) != (lng == null) ||
+        (lat != null && !isValidLatLng(lat, lng))) {
+      _bannerErrorAr = 'حط دبوس الفرع على الخريطة في مكان صحيح الأول';
+      _notify();
+      return null;
+    }
     _isSavingBranchSettings = true;
     _bannerErrorAr = null;
     _bannerSuccessAr = null;
@@ -1122,6 +1223,10 @@ class RestaurantViewModel extends ChangeNotifier {
     try {
       final updated = await branchGateway.updateBranchStatus(
         branchId: branchId,
+        nameAr: nameAr,
+        addressAr: addressAr,
+        lat: lat,
+        lng: lng,
         isOpen: isOpen,
         maxActiveOrders: maxActiveOrders,
         printerIp: printerIp,
@@ -1151,6 +1256,150 @@ class RestaurantViewModel extends ChangeNotifier {
       return null;
     } finally {
       _isSavingBranchSettings = false;
+      _notify();
+    }
+  }
+
+  /// Owner picks which branch's courier code to view; branch staff are
+  /// fixed to their own branch and this is a no-op for them.
+  Future<void> selectCourierCodeBranch(String branchId) async {
+    if (!isOwner || branchId.isEmpty) return;
+    if (_courierCodeBranchId == branchId &&
+        _courierRegistrationCode?.branchId == branchId) {
+      return;
+    }
+    _courierCodeBranchId = branchId;
+    _courierRegistrationCode = null;
+    _courierCodeErrorAr = null;
+    _notify();
+    await refreshCourierRegistrationCode();
+  }
+
+  Future<void> refreshCourierRegistrationCode() async {
+    if (!canViewCourierRegistrationCode || _isLoadingCourierCode) return;
+    final gateway = courierCodeGateway;
+    final branchId = courierCodeBranchId;
+    if (gateway == null || branchId == null || branchId.isEmpty) {
+      if (branchId == null || branchId.isEmpty) {
+        _courierCodeErrorAr = 'لا يوجد فرع مسند لعرض كود تسجيل الدليفري';
+        _notify();
+      }
+      return;
+    }
+    _isLoadingCourierCode = true;
+    _courierCodeErrorAr = null;
+    _notify();
+    try {
+      final fetched =
+          await gateway.fetchCourierRegistrationCode(branchId: branchId);
+      // Ignore a late reply for a branch the owner already switched away from.
+      if (courierCodeBranchId != branchId) return;
+      _courierRegistrationCode = fetched;
+      _scheduleCourierCodeExpiryRefetch(fetched);
+    } on ApiException catch (e) {
+      _courierCodeErrorAr = e.messageAr;
+    } catch (_) {
+      _courierCodeErrorAr = 'تعذر جلب كود تسجيل الدليفري حاليًا — حاول تاني';
+    } finally {
+      _isLoadingCourierCode = false;
+      _notify();
+    }
+  }
+
+  /// Card ring reached zero (or the VM timer fired): refetch the fresh code.
+  Future<void> refreshCourierRegistrationCodeIfExpired() async {
+    final code = _courierRegistrationCode;
+    if (code != null &&
+        !code.isExpiredAt(DateTime.now().millisecondsSinceEpoch)) {
+      return;
+    }
+    await refreshCourierRegistrationCode();
+  }
+
+  void _scheduleCourierCodeExpiryRefetch(CourierRegistrationCode code) {
+    _courierCodeExpiryTimer?.cancel();
+    final remainingMs =
+        code.remainingMsAt(DateTime.now().millisecondsSinceEpoch);
+    _courierCodeExpiryTimer = Timer(
+      Duration(milliseconds: remainingMs < 0 ? 0 : remainingMs + 250),
+      () => unawaited(refreshCourierRegistrationCodeIfExpired()),
+    );
+  }
+
+  bool get canManageOrderLocation =>
+      canRoleManageOrderLocation(currentUser?.role);
+
+  /// Approve/reject a customer's delivery-pin move (owner/branch manager).
+  Future<bool> decideOrderLocationChange({
+    required String orderId,
+    required bool approve,
+    String reason = '',
+  }) async {
+    if (!canManageOrderLocation) return false;
+    if (!approve && reason.trim().length < 3) {
+      _bannerErrorAr = 'اكتب سبب رفض تعديل موقع التسليم';
+      _notify();
+      return false;
+    }
+    _busyOrderIds.add(orderId);
+    _bannerErrorAr = null;
+    _notify();
+    try {
+      final updated = await branchGateway.decideOrderLocationChange(
+        orderId: orderId,
+        approve: approve,
+        reason: reason.trim(),
+      );
+      _upsertOrder(updated);
+      _bannerSuccessAr = approve
+          ? 'تمت الموافقة على موقع التسليم الجديد وإبلاغ العميل والمندوب'
+          : 'تم رفض تعديل موقع التسليم وإبلاغ العميل';
+      return true;
+    } on ApiException catch (e) {
+      _handleSensitiveApiException(e);
+      return false;
+    } catch (_) {
+      _bannerErrorAr = 'تعذر تنفيذ قرار تعديل الموقع حاليًا — حاول تاني';
+      return false;
+    } finally {
+      _busyOrderIds.remove(orderId);
+      _notify();
+    }
+  }
+
+  /// Complete a delivery despite geofence distance (owner/branch manager
+  /// only, mandatory reason recorded by the server).
+  Future<bool> overrideDeliveryGeofence({
+    required String orderId,
+    required String reason,
+    required String pin,
+  }) async {
+    if (!canManageOrderLocation) return false;
+    if (reason.trim().length < 3) {
+      _bannerErrorAr = 'اكتب سبب تجاوز حد المسافة لإتمام التسليم';
+      _notify();
+      return false;
+    }
+    _busyOrderIds.add(orderId);
+    _bannerErrorAr = null;
+    _notify();
+    try {
+      final updated = await branchGateway.overrideDeliveryGeofence(
+        orderId: orderId,
+        reason: reason.trim(),
+        pin: pin.trim(),
+      );
+      _upsertOrder(updated);
+      _bannerSuccessAr = 'تم إتمام التسليم بتجاوز حد المسافة وتسجيل السبب';
+      return true;
+    } on ApiException catch (e) {
+      _handleSensitiveApiException(e);
+      return false;
+    } catch (_) {
+      _bannerErrorAr = 'تعذر تنفيذ تجاوز حد المسافة حاليًا — حاول تاني';
+      return false;
+    } finally {
+      _busyOrderIds.remove(orderId);
       _notify();
     }
   }
@@ -1425,6 +1674,7 @@ class RestaurantViewModel extends ChangeNotifier {
       items: src.items,
       auditLogs: src.auditLogs,
       receipt: receipt,
+      pendingLocationChange: src.pendingLocationChange,
     );
   }
 
@@ -1448,6 +1698,7 @@ class RestaurantViewModel extends ChangeNotifier {
         !_orders.any((o) => o.id == _selectedOrderId)) {
       _selectedOrderId = _orders.isNotEmpty ? _orders.first.id : null;
     }
+    _syncOrderAlert();
   }
 
   void _upsertOrder(OrderModel updated) {
@@ -1462,6 +1713,7 @@ class RestaurantViewModel extends ChangeNotifier {
     } else {
       _orders = <OrderModel>[updated, ..._orders];
     }
+    _syncOrderAlert();
   }
 
   void _replaceMenuItem(MenuItemModel updated) {
@@ -1501,6 +1753,21 @@ class RestaurantViewModel extends ChangeNotifier {
     List<RealtimeEventModel> events, {
     required bool isCatchUp,
   }) async {
+    // Code rotated after a courier registered (payload carries no code):
+    // refetch so the manager immediately sees the fresh code + full ring.
+    final codeRotated = events.any(
+      (e) =>
+          isCourierRegistrationCodeRotatedEvent(e) &&
+          (e.branchId == null || e.branchId == courierCodeBranchId),
+    );
+    if (codeRotated) {
+      unawaited(refreshCourierRegistrationCode());
+    }
+    final orderEvents = events
+        .where((e) => !isCourierRegistrationCodeRotatedEvent(e))
+        .toList();
+    if (orderEvents.isEmpty) return;
+    events = orderEvents;
     final newOrder = events.any(
       (e) =>
           e.eventType.contains('created') ||
@@ -1539,6 +1806,9 @@ class RestaurantViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _approvalExpiryTimer?.cancel();
+    unawaited(orderAlertRinger.stop());
+    _courierCodeExpiryTimer?.cancel();
     _stopPolling();
     serverConfig.removeListener(_onServerConfigChanged);
     super.dispose();

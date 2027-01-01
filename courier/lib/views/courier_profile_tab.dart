@@ -11,43 +11,9 @@ class CourierProfileTab extends StatelessWidget {
     required this.viewModel,
   });
 
-  Future<void> _openIdentityVerificationModal(BuildContext context) async {
-    await viewModel.requestIdentityOtp();
-    if (!context.mounted) return;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetCtx) {
-        final bottomInset = MediaQuery.of(sheetCtx).viewInsets.bottom;
-        return AnimatedBuilder(
-          animation: viewModel,
-          builder: (_, _) {
-            return Padding(
-              padding: EdgeInsets.fromLTRB(14, 16, 14, bottomInset + 20),
-              child: SingleChildScrollView(
-                child: IdentityVerificationCard(
-                  titleAr: 'توثيق هوية كابتن قدورة',
-                  subtitleAr: P1Formatters.toWesternDigits(
-                    'أدخل كود التحقق المكون من 6 أرقام المرسل لرقم ${viewModel.currentUser?.phone ?? ""}',
-                  ),
-                  onVerifyCode: viewModel.verifyIdentityOtp,
-                  challenge: viewModel.lastOtpChallenge,
-                  onRequestChallenge: viewModel.requestIdentityOtp,
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final user = viewModel.currentUser;
-    final verified = user?.verifiedIdentity ?? false;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 116),
@@ -111,34 +77,24 @@ class CourierProfileTab extends StatelessWidget {
                   vertical: 7,
                 ),
                 decoration: BoxDecoration(
-                  color: verified
-                      ? CourierPalette.successWash
-                      : CourierPalette.goldWash,
+                  color: CourierPalette.successWash,
                   borderRadius: BorderRadius.circular(999),
                 ),
-                child: Row(
+                child: const Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      verified
-                          ? Icons.verified_rounded
-                          : Icons.shield_outlined,
+                      Icons.verified_rounded,
                       size: 16,
-                      color: verified
-                          ? CourierPalette.successGreen
-                          : CourierPalette.goldInk,
+                      color: CourierPalette.successGreen,
                     ),
-                    const SizedBox(width: 6),
+                    SizedBox(width: 6),
                     Text(
-                      verified
-                          ? 'الهوية موثقة بكود 6 أرقام'
-                          : 'الهوية غير موثقة بعد — يمكنك توثيقها بالأسفل',
+                      'حساب مندوب مسجل بكود الفرع',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
-                        color: verified
-                            ? CourierPalette.successGreen
-                            : CourierPalette.goldInk,
+                        color: CourierPalette.successGreen,
                       ),
                     ),
                   ],
@@ -149,69 +105,7 @@ class CourierProfileTab extends StatelessWidget {
         ),
         const SizedBox(height: 16),
 
-        // 2. 6-Digit Identity OTP Verification Action Card
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: CourierPalette.cardDecoration(radius: 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Row(
-                children: [
-                  Icon(
-                    Icons.lock_person_rounded,
-                    color: CourierPalette.royalPurple,
-                  ),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'التحقق الأمني من الهوية (6 أرقام)',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w900,
-                        color: CourierPalette.bodyInk,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'تحقق من رقم الموبايل المسجل عبر كود أمان سداسي لإثبات هوية الكابتن.',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: CourierPalette.mutedInk,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: 46,
-                child: ElevatedButton.icon(
-                  key: const ValueKey<String>('open_identity_otp_modal_btn'),
-                  onPressed: () => _openIdentityVerificationModal(context),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: CourierPalette.gold,
-                    foregroundColor: CourierPalette.goldInk,
-                    elevation: 0,
-                    shape: const StadiumBorder(),
-                  ),
-                  icon: const Icon(Icons.verified_user_rounded, size: 19),
-                  label: Text(
-                    verified ? 'إعادة التحقق من الهوية' : 'توثيق الهوية الآن',
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // 3. Safe Diagnostics Card (NO Server URL UI or Raw URL Display!)
+        // 2. Safe Diagnostics Card (NO Server URL UI or Raw URL Display!)
         Container(
           padding: const EdgeInsets.all(8),
           decoration: CourierPalette.cardDecoration(radius: 20),
@@ -270,7 +164,7 @@ class CourierProfileTab extends StatelessWidget {
         ),
         const SizedBox(height: 18),
 
-        // 4. Logout Button
+        // 3. Logout Button
         SizedBox(
           height: 50,
           child: OutlinedButton.icon(

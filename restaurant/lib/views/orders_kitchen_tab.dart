@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:p1_shared/p1_shared.dart';
 import '../theme/restaurant_theme.dart';
 import '../view_models/restaurant_view_model.dart';
+import 'widgets/courier_code_section.dart';
 import 'widgets/thermal_receipt_preview_dialog.dart';
 
 /// Branch Operations (تشغيل الفرع — كاشير / مطبخ) aligned with Image 03 in Qadora Purple & Gold:
@@ -49,6 +50,122 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
       acceptDeadlineAtMs: order.acceptDeadlineAt,
       isOverdue: order.isOverdue,
     );
+  }
+
+  Future<String?> _askReasonDialog(
+    BuildContext context, {
+    required String titleAr,
+    required String hintAr,
+    required String confirmLabelAr,
+  }) async {
+    final ctrl = TextEditingController();
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: Colors.white,
+          title: Text(titleAr,
+              style:
+                  const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+          content: TextField(
+            key: const ValueKey<String>('reason_dialog_input'),
+            controller: ctrl,
+            maxLines: 3,
+            decoration: InputDecoration(labelText: hintAr),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              key: const ValueKey<String>('reason_dialog_confirm_btn'),
+              onPressed: () {
+                if (ctrl.text.trim().length < 3) return;
+                Navigator.pop(ctx, ctrl.text.trim());
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: RestaurantBrand.gold,
+                foregroundColor: RestaurantBrand.goldInk,
+                elevation: 0,
+              ),
+              child: Text(confirmLabelAr,
+                  style: const TextStyle(fontWeight: FontWeight.w900)),
+            ),
+          ],
+        ),
+      ),
+    );
+    ctrl.dispose();
+    return result;
+  }
+
+  Future<({String pin, String reason})?> _askPinAndReasonDialog(
+    BuildContext context,
+  ) async {
+    final pinCtrl = TextEditingController();
+    final reasonCtrl = TextEditingController();
+    final result = await showDialog<({String pin, String reason})>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: Colors.white,
+          title: const Text('إتمام التسليم رغم بُعد المندوب عن الدبوس',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                key: const ValueKey<String>('geofence_override_pin_input'),
+                controller: pinCtrl,
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                decoration: const InputDecoration(
+                    labelText: 'كود التسليم من العميل (4 أرقام)'),
+              ),
+              TextField(
+                key: const ValueKey<String>('geofence_override_reason_input'),
+                controller: reasonCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                    labelText: 'سبب التجاوز (بيتسجل في التدقيق)'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              key: const ValueKey<String>('geofence_override_confirm_btn'),
+              onPressed: () {
+                if (pinCtrl.text.trim().length != 4 ||
+                    reasonCtrl.text.trim().length < 3) {
+                  return;
+                }
+                Navigator.pop(ctx, (
+                  pin: pinCtrl.text.trim(),
+                  reason: reasonCtrl.text.trim(),
+                ));
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: RestaurantBrand.gold,
+                foregroundColor: RestaurantBrand.goldInk,
+                elevation: 0,
+              ),
+              child: const Text('إتمام التسليم',
+                  style: TextStyle(fontWeight: FontWeight.w900)),
+            ),
+          ],
+        ),
+      ),
+    );
+    pinCtrl.dispose();
+    reasonCtrl.dispose();
+    return result;
   }
 
   Future<void> _showTransferDialog(BuildContext context, OrderModel order) async {
@@ -256,6 +373,8 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 115),
             children: [
+              CourierCodeSection(viewModel: vm),
+              const SizedBox(height: 12),
               if (vm.bannerErrorAr != null)
                 _buildFeedbackBanner(
                   message: vm.bannerErrorAr!,
@@ -1325,12 +1444,165 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
             ],
           ),
         ),
+        if (order.pendingLocationChange?.isPending == true &&
+            vm.canManageOrderLocation) ...[
+          const SizedBox(height: 12),
+          Container(
+            key: ValueKey<String>('pending_location_change_${order.id}'),
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: RestaurantBrand.softGoldBg,
+              borderRadius: BorderRadius.circular(15),
+              border: Border.all(color: RestaurantBrand.goldOrange),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.edit_location_alt_rounded,
+                        color: RestaurantBrand.royalPurple),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'العميل طلب تعديل موقع التسليم — محتاج قرار الفرع',
+                        style: TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  order.pendingLocationChange!.addressSummaryAr,
+                  softWrap: true,
+                  style: const TextStyle(fontSize: 12.5, height: 1.4),
+                ),
+                Text(
+                  P1Formatters.toWesternDigits(
+                    'الدبوس الجديد: ${formatGeoPointAr(order.pendingLocationChange!.point)}'
+                    '${order.pendingLocationChange!.feeDifferencePiasters > 0 ? ' · فرق رسوم إضافي: ${P1Formatters.formatMoneyFullPiasters(order.pendingLocationChange!.feeDifferencePiasters)}' : ' · بدون فرق رسوم'}',
+                  ),
+                  style: const TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ElevatedButton.icon(
+                      key: ValueKey<String>(
+                          'approve_location_change_btn_${order.id}'),
+                      onPressed: busy
+                          ? null
+                          : () => vm.decideOrderLocationChange(
+                                orderId: order.id,
+                                approve: true,
+                              ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: RestaurantBrand.emerald,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                      ),
+                      icon: const Icon(Icons.check_rounded, size: 18),
+                      label: const Text('موافقة على الموقع الجديد',
+                          style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                    OutlinedButton.icon(
+                      key: ValueKey<String>(
+                          'reject_location_change_btn_${order.id}'),
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              final reason = await _askReasonDialog(
+                                context,
+                                titleAr: 'رفض تعديل موقع التسليم',
+                                hintAr: 'سبب الرفض (هيوصل للعميل)',
+                                confirmLabelAr: 'رفض التعديل',
+                              );
+                              if (reason == null || !context.mounted) return;
+                              await vm.decideOrderLocationChange(
+                                orderId: order.id,
+                                approve: false,
+                                reason: reason,
+                              );
+                            },
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: RestaurantBrand.crimson,
+                        side: const BorderSide(
+                            color: RestaurantBrand.crimson, width: 1.4),
+                      ),
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      label: const Text('رفض',
+                          style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (dialogCtx) => Directionality(
+                          textDirection: TextDirection.rtl,
+                          child: AlertDialog(
+                            backgroundColor: Colors.white,
+                            content: SizedBox(
+                              width: 420,
+                              child: QadoraLocationMapView(
+                                point: order.pendingLocationChange!.point,
+                                titleAr: 'موقع التسليم المطلوب',
+                                subtitleAr: order
+                                    .pendingLocationChange!.addressSummaryAr,
+                              ),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(dialogCtx),
+                                child: const Text('إغلاق'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      icon: const Icon(Icons.map_rounded, size: 18),
+                      label: const Text('عرض الدبوس على الخريطة'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
 
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
+            if (order.status == OrderStatus.outForDelivery &&
+                vm.canManageOrderLocation)
+              OutlinedButton.icon(
+                key: ValueKey<String>('geofence_override_btn_${order.id}'),
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final input = await _askPinAndReasonDialog(context);
+                        if (input == null || !context.mounted) return;
+                        await vm.overrideDeliveryGeofence(
+                          orderId: order.id,
+                          reason: input.reason,
+                          pin: input.pin,
+                        );
+                      },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: RestaurantBrand.royalPurple,
+                  side: const BorderSide(
+                      color: RestaurantBrand.royalPurple, width: 1.4),
+                ),
+                icon: const Icon(Icons.verified_user_rounded, size: 18),
+                label: const Text(
+                  'إتمام التسليم بتجاوز حد المسافة',
+                  style: TextStyle(fontWeight: FontWeight.w900),
+                ),
+              ),
             if (order.status == OrderStatus.pendingAcceptance)
               ElevatedButton.icon(
                 onPressed: busy ? null : () => vm.acceptAndPrintOrder(order.id),

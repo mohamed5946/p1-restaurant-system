@@ -4,6 +4,7 @@ import 'package:p1_shared/p1_shared.dart';
 import '../theme/foodie_colors.dart';
 import '../view_models/customer_view_model.dart';
 import 'customer_notifications_sheet.dart';
+import 'order_location_edit_sheet.dart';
 
 class _TrackingStageMeta {
   final int number;
@@ -275,6 +276,8 @@ class OrdersTab extends StatelessWidget {
                             cancelling: vm.cancellingOrder,
                             onCancelTap: () =>
                                 _confirmCancelOrder(context, vm, ord),
+                            onEditLocationTap: () =>
+                                showOrderLocationEditSheet(context, vm, ord),
                           ),
                         );
                       },
@@ -292,12 +295,14 @@ class _OrderTrackingCard extends StatelessWidget {
   final int stageState;
   final bool cancelling;
   final VoidCallback onCancelTap;
+  final VoidCallback onEditLocationTap;
 
   const _OrderTrackingCard({
     required this.order,
     required this.stageState,
     required this.cancelling,
     required this.onCancelTap,
+    required this.onEditLocationTap,
   });
 
   @override
@@ -698,6 +703,76 @@ class _OrderTrackingCard extends StatelessWidget {
               icon: const Icon(Icons.cancel_outlined, size: 18),
               label: const Text(
                 'إلغاء الطلب (متاح قبل قبول الفرع فقط)',
+                style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w900),
+              ),
+            ),
+          ],
+
+          // 3b. Delivery-pin edit (active orders) + approval state
+          if (order.pendingLocationChange != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: ValueKey<String>('location_change_state_${order.id}'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: order.pendingLocationChange!.isPending
+                    ? FoodieColors.warnSoft
+                    : (order.pendingLocationChange!.status ==
+                            LocationChangeStatus.rejected
+                        ? FoodieColors.dangerSoft
+                        : FoodieColors.emeraldSoft),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    order.pendingLocationChange!.isPending
+                        ? Icons.hourglass_top_rounded
+                        : (order.pendingLocationChange!.status ==
+                                LocationChangeStatus.rejected
+                            ? Icons.location_off_rounded
+                            : Icons.location_on_rounded),
+                    size: 19,
+                    color: FoodieColors.royalPurple,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      order.pendingLocationChange!.isPending
+                          ? 'تعديل موقع التسليم بانتظار موافقة الفرع — الموقع الحالي لسه هو المعتمد لحد ما يوافقوا'
+                          : (order.pendingLocationChange!.status ==
+                                  LocationChangeStatus.rejected
+                              ? 'الفرع رفض تعديل موقع التسليم${order.pendingLocationChange!.rejectReason.isNotEmpty ? ' — ${order.pendingLocationChange!.rejectReason}' : ''}، والتسليم هيكون على الموقع الأصلي'
+                              : 'تم اعتماد موقع التسليم الجديد'),
+                      style: const TextStyle(
+                        fontSize: 12.2,
+                        fontWeight: FontWeight.w800,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (canEditOrderLocation(order.status)) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: ValueKey<String>('edit_order_location_btn_${order.id}'),
+              onPressed: onEditLocationTap,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: FoodieColors.royalPurple,
+                backgroundColor: FoodieColors.softPurple,
+                side: const BorderSide(
+                    color: FoodieColors.royalPurple, width: 1.4),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 11),
+              ),
+              icon: const Icon(Icons.edit_location_alt_rounded, size: 18),
+              label: const Text(
+                'تعديل موقع التسليم على الخريطة',
                 style: TextStyle(fontSize: 12.8, fontWeight: FontWeight.w900),
               ),
             ),

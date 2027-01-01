@@ -254,3 +254,102 @@ export function validateImageUpload(
   }
   return { ok: true, detectedMime: detected, statusCode: 200 };
 }
+
+/**
+ * Courier registration codes (4 digits, per branch): the plaintext must be
+ * displayable to authorised restaurant staff, so it is stored AES-GCM
+ * encrypted, plus an HMAC hash for constant-time comparison. Both keys are
+ * derived from the server JWT secret via HKDF with distinct info labels, so
+ * no new secret has to be provisioned. Rotating the JWT secret invalidates
+ * stored ciphertexts; the service detects the decrypt failure and rotates
+ * the code instead of failing the request.
+ */
+const COURIER_CODE_HKDF_SALT = 'qadora-courier-registration-code-v1';
+
+async function deriveCourierCodeKey(
+  secret: string,
+  info: string,
+  algorithm: AesKeyGenParams | HmacKeyGenParams,
+  usages: KeyUsage[],
+): Promise<CryptoKey> {
+  const material = await crypto.subtle.importKey('raw', encoder.encode(secret), 'HKDF', false, [
+    'deriveKey',
+  ]);
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: encoder.encode(COURIER_CODE_HKDF_SALT),
+      info: encoder.encode(info),
+    },
+    material,
+    algorithm,
+    false,
+    usages,
+  );
+}
+
+export async function hashCourierRegistrationCode(
+  secret: string,
+  branchId: string,
+  code: string,
+): Promise<string> {
+  const key = await deriveCourierCodeKey(
+    secret,
+    'code-hash',
+    { name: 'HMAC', hash: 'SHA-256' },
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(`${branchId}::${code}`));
+  return toHex(new Uint8Array(sig));
+}
+
+/** Returns `v1.<iv base64url>.<ciphertext base64url>`. */
+export async function encryptCourierRegistrationCode(
+  secret: string,
+  branchId: string,
+  code: string,
+): Promise<string> {
+  const key = await deriveCourierCodeKey(secret, 'code-encryption', { name: 'AES-GCM', length: 256 }, [
+    'encrypt',
+  ]);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: encoder.encode(branchId) },
+    key,
+    encoder.encode(code),
+  );
+  return `v1.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ciphertext))}`;
+}
+
+/** Returns null (never throws) when the ciphertext cannot be opened. */
+export async function decryptCourierRegistrationCode(
+  secret: string,
+  branchId: string,
+  stored: string,
+): Promise<string | null> {
+  try {
+    const parts = stored.split('.');
+    if (parts.length !== 3 || parts[0] !== 'v1') return null;
+    const key = await deriveCourierCodeKey(
+      secret,
+      'code-encryption',
+      { name: 'AES-GCM', length: 256 },
+      ['decrypt'],
+    );
+    const plaintext = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: fromBase64Url(parts[1]),
+        additionalData: encoder.encode(branchId),
+      },
+      key,
+      fromBase64Url(parts[2]),
+    );
+    const code = new TextDecoder().decode(plaintext);
+    return /^\d{4}$/.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+}

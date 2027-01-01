@@ -37,11 +37,17 @@ class _FakeCustomerAuth implements AuthGateway {
     required String phone,
     required String password,
     required UserRole role,
+    String? branchId,
+    String? courierRegistrationCode,
   }) async =>
       AuthSession(
         token: 'cust-jwt',
         user: UserModel(id: 'usr_new', name: name, phone: phone, role: role),
       );
+
+  @override
+  Future<List<BranchModel>> listRegistrationBranches() async =>
+      const <BranchModel>[];
 
   @override
   Future<AuthSession> bootstrapFirstOwner({
@@ -433,6 +439,36 @@ class _FakeCustomerCatalogGateway implements CustomerCatalogAndOrderGateway {
     storedOrders[idx] = cancelled;
     return cancelled;
   }
+
+
+  @override
+  Future<OrderLocationQuote> quoteOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+  }) async =>
+      const OrderLocationQuote(
+        distanceKm: 3,
+        deliveryFeePiasters: 2500,
+        feeDifferencePiasters: 0,
+        insideZone: true,
+        requiresBranchApproval: false,
+      );
+
+  @override
+  Future<OrderModel> confirmOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+    required bool acceptExtraFee,
+  }) =>
+      throw UnimplementedError();
 
   @override
   Future<List<OrderModel>> listMyOrders() async => storedOrders;

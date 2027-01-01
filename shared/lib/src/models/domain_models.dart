@@ -1,3 +1,4 @@
+import '../contracts/location_models.dart';
 enum UserRole {
   customer,
   branchStaff,
@@ -835,6 +836,9 @@ class OrderModel {
   final List<OrderAuditEntryModel> auditLogs;
   final ThermalReceiptModel? receipt;
 
+  /// Customer-requested delivery-pin move awaiting branch approval.
+  final PendingLocationChange? pendingLocationChange;
+
   const OrderModel({
     required this.id,
     required this.orderNumber,
@@ -884,6 +888,7 @@ class OrderModel {
     required this.items,
     required this.auditLogs,
     this.receipt,
+    this.pendingLocationChange,
   });
 
   factory OrderModel.fromJson(Map<String, dynamic> j) {
@@ -902,8 +907,8 @@ class OrderModel {
       branchId: (j['branch_id'] ?? '').toString(),
       branchNameAr: (j['branch_name_ar'] ?? '').toString(),
       branchAddressAr: (j['branch_address_ar'] ?? '').toString(),
-      branchLat: (j['branch_lat'] as num?)?.toDouble(),
-      branchLng: (j['branch_lng'] as num?)?.toDouble(),
+      branchLat: ((j['branch_lat'] ?? j['branchLat']) as num?)?.toDouble(),
+      branchLng: ((j['branch_lng'] ?? j['branchLng']) as num?)?.toDouble(),
       routedAutomatically: j['routed_automatically'] == 1 || j['routedAutomatically'] == true,
       routingReason: (j['routing_reason'] ?? '').toString(),
       distanceKm: ((j['distance_km'] ?? 0) as num).toDouble(),
@@ -913,8 +918,8 @@ class OrderModel {
       deliveryStreet: (j['delivery_street'] ?? '').toString(),
       deliveryArea: (j['delivery_area'] ?? '').toString(),
       deliveryLandmark: (j['delivery_landmark'] ?? '').toString(),
-      deliveryLat: (j['delivery_lat'] as num?)?.toDouble(),
-      deliveryLng: (j['delivery_lng'] as num?)?.toDouble(),
+      deliveryLat: ((j['delivery_lat'] ?? j['deliveryLat']) as num?)?.toDouble(),
+      deliveryLng: ((j['delivery_lng'] ?? j['deliveryLng']) as num?)?.toDouble(),
       status: OrderStatus.fromWire((j['status'] ?? 'pending_acceptance').toString()),
       subtotalPiasters: ((j['subtotal_piasters'] ?? 0) as num).toInt(),
       discountPiasters: ((j['discount_piasters'] ?? 0) as num).toInt(),
@@ -955,6 +960,7 @@ class OrderModel {
       receipt: rawReceipt is Map
           ? ThermalReceiptModel.fromJson(Map<String, dynamic>.from(rawReceipt))
           : null,
+      pendingLocationChange: PendingLocationChange.tryParse(j),
     );
   }
 }

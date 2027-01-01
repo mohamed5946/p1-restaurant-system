@@ -1,4 +1,4 @@
-import type { IDatabaseAdapter } from '../contracts/database.ts';
+import type { IDatabaseAdapter, SqlValue } from '../contracts/database.ts';
 import type { UserRecord, UserRole } from '../domain/types.ts';
 import {
   constantTimeEqual,
@@ -58,6 +58,13 @@ export function isValidEgyptianPhone(phone: string): boolean {
   return /^01[0125]\d{8}$/.test(phone.trim());
 }
 
+/** A validated, password-hashed registration ready to insert (see prepareRegistration). */
+export interface PreparedRegistration {
+  readonly id: string;
+  /** Positional values for registrationInsertStatement; never log these. */
+  readonly values: readonly SqlValue[];
+}
+
 const USER_PUBLIC_COLUMNS =
   'id, name, phone, role, branch_id, is_online, lat, lng, verified_identity, verified_until, created_at';
 
@@ -107,16 +114,23 @@ export class UserRepository {
     }
   }
 
-  async register(params: {
+  /**
+   * Validate + hash a self-registration WITHOUT inserting, so callers that
+   * must consume a one-time credential in the same batch (courier
+   * registration code) can fail on bad input before burning the credential.
+   */
+  /**
+   * Format + duplicate checks only (no password hashing), so credential
+   * checks that run before account creation stay cheap for wrong guesses.
+   */
+  async validateRegistration(params: {
     readonly name: string;
     readonly phone: string;
     readonly password: string;
     readonly role: 'customer' | 'courier';
-    readonly nowMs?: number;
-  }): Promise<UserRecord> {
+  }): Promise<{ name: string; phone: string }> {
     const name = params.name.trim();
     const phone = params.phone.trim();
-    const nowMs = params.nowMs ?? Date.now();
 
     if (name.length < 3 || name.length > 80) {
       throw new AuthValidationError('الاسم الكامل يجب أن يكون بين 3 و 80 حرفًا');
@@ -135,20 +149,77 @@ export class UserRepository {
     if (existing) {
       throw new AuthValidationError('رقم الموبايل مسجل بالفعل — سجّل الدخول', 409);
     }
+    return { name, phone };
+  }
+
+  async prepareRegistration(params: {
+    readonly name: string;
+    readonly phone: string;
+    readonly password: string;
+    readonly role: 'customer' | 'courier';
+    readonly branchId?: string | null;
+    readonly nowMs?: number;
+  }): Promise<PreparedRegistration> {
+    const { name, phone } = await this.validateRegistration(params);
+    const nowMs = params.nowMs ?? Date.now();
 
     const id = `usr_${crypto.randomUUID()}`;
     const salt = generateRandomSalt();
     const hash = await this.hashNewPassword(salt, params.password);
+    return {
+      id,
+      values: [
+        id,
+        name,
+        phone,
+        params.role,
+        params.branchId ?? null,
+        salt,
+        hash,
+        nowMs,
+      ],
+    };
+  }
 
-    await this.db.execute(
-      `INSERT INTO users (
-         id, name, phone, role, branch_id, password_salt, password_hash,
-         is_online, lat, lng, verified_identity, verified_until, created_at
-       ) VALUES (?, ?, ?, ?, NULL, ?, ?, 1, NULL, NULL, 0, 0, ?)`,
-      [id, name, phone, params.role, salt, hash, nowMs],
-    );
+  /**
+   * INSERT statement for a prepared registration. With `guardExists`, the
+   * row is inserted only when the guard subquery matches at execution time
+   * inside the same batch — this is what makes courier-code consume+rotate
+   * + account creation atomic (a race loser inserts nothing).
+   */
+  registrationInsertStatement(
+    prepared: PreparedRegistration,
+    guardExists?: { readonly sql: string; readonly params: readonly SqlValue[] },
+  ): { sql: string; params: SqlValue[] } {
+    const columns =
+      'id, name, phone, role, branch_id, password_salt, password_hash, is_online, lat, lng, verified_identity, verified_until, created_at';
+    if (!guardExists) {
+      return {
+        sql: `INSERT INTO users (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, 0, 0, ?)`,
+        params: [...prepared.values],
+      };
+    }
+    return {
+      sql: `INSERT INTO users (${columns})
+            SELECT ?, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, 0, 0, ?
+            WHERE EXISTS (${guardExists.sql})`,
+      params: [...prepared.values, ...guardExists.params],
+    };
+  }
 
-    const created = await this.findById(id);
+  async register(params: {
+    readonly name: string;
+    readonly phone: string;
+    readonly password: string;
+    readonly role: 'customer' | 'courier';
+    readonly branchId?: string | null;
+    readonly nowMs?: number;
+  }): Promise<UserRecord> {
+    const prepared = await this.prepareRegistration(params);
+    const stmt = this.registrationInsertStatement(prepared);
+    await this.db.execute(stmt.sql, stmt.params);
+
+    const created = await this.findById(prepared.id);
     if (!created) throw new Error('فشل إنشاء الحساب');
     return created;
   }

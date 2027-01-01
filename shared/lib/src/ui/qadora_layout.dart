@@ -57,7 +57,9 @@ class QadoraLayout {
     final cappedSec = diffSec > 3600 ? 3600 : diffSec;
     final mins = cappedSec ~/ 60;
     final secs = (cappedSec % 60).toString().padLeft(2, '0');
-    return P1Formatters.toWesternDigits('متبقي $mins:$secs للقبول');
+    return P1Formatters.toWesternDigits(
+        'متبقي $mins:$secs للقبول — مهلة الاعتماد 10 دقائق',
+      );
   }
 }
 

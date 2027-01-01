@@ -16,6 +16,9 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   final CourierLocationProvider locationProvider;
   final Duration? autoPollInterval;
 
+  /// Continuous loud ringer while an eligible order is ready for pickup.
+  final OrderAlertRinger orderAlertRinger;
+
   int _currentTabIndex = 0;
   bool _workspaceBootstrapped = false;
   bool _appInForeground = true;
@@ -43,6 +46,7 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   bool _isDeliveringPin = false;
   bool _isReportingFailure = false;
   String? _pinErrorAr;
+  GeofenceRejection? _geofenceRejection;
 
   // Cash summary & settlement state
   bool _isCashBusy = false;
@@ -61,11 +65,17 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
     gateway: eventsGateway,
     logger: logger,
   );
-  OtpChallengeResponse? _lastOtpChallenge;
+  // Registration branches (loaded before login for the sign-up form).
+  List<BranchModel> _registrationBranches = const <BranchModel>[];
+  bool _isLoadingRegistrationBranches = false;
+  String? _registrationBranchesErrorAr;
 
   RealtimeConnectionState get realtimeState =>
       _realtime?.state ?? RealtimeConnectionState.disconnected;
-  OtpChallengeResponse? get lastOtpChallenge => _lastOtpChallenge;
+  List<BranchModel> get registrationBranches => _registrationBranches;
+  bool get isLoadingRegistrationBranches =>
+      _isLoadingRegistrationBranches;
+  String? get registrationBranchesErrorAr => _registrationBranchesErrorAr;
 
   CourierViewModel({
     required this.config,
@@ -74,9 +84,12 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
     this.eventsGateway,
     required this.logger,
     CourierLocationProvider? locationProvider,
+    OrderAlertRinger? orderAlertRinger,
     this.autoPollInterval,
-  }) : locationProvider =
-           locationProvider ?? const GeolocatorCourierLocationProvider() {
+  })  : locationProvider =
+            locationProvider ?? const GeolocatorCourierLocationProvider(),
+        orderAlertRinger =
+            orderAlertRinger ?? OrderAlertRinger(NativeOrderAlertPlayer()) {
     _syncCoordinatesFromUser();
     config.addListener(_handleConfigChanged);
     WidgetsBinding.instance.addObserver(this);
@@ -148,6 +161,7 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   bool get isDeliveringPin => _isDeliveringPin;
   bool get isReportingFailure => _isReportingFailure;
   String? get pinErrorAr => _pinErrorAr;
+  GeofenceRejection? get geofenceRejection => _geofenceRejection;
 
   bool get isCashBusy => _isCashBusy;
   bool get isSettling => _isSettling;
@@ -159,6 +173,31 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
     if (!_disposed) {
       notifyListeners();
     }
+    _syncReadyAlert();
+  }
+
+  bool get isOrderAlertRinging => orderAlertRinger.isRinging;
+
+  /// Rings while an eligible ready order exists; stops immediately on
+  /// claim (by anyone), cancel/return, going offline, becoming busy,
+  /// logout, or dispose. Deduped by [OrderAlertRinger] — one stream.
+  void _syncReadyAlert() {
+    final ids = config.isLoggedIn
+        ? eligibleReadyOrderIds(
+            readyOrders: _readyOrders,
+            isOnline: isOnline,
+            hasActiveOrder: hasActiveOrder,
+            courierId: currentUser?.id,
+            courierBranchId: currentUser?.branchId,
+          )
+        : const <String>{};
+    unawaited(orderAlertRinger.sync(
+      activeIds: ids,
+      titleAr: ids.length > 1
+          ? 'قدورة — ${ids.length} طلبات جاهزة للاستلام'
+          : 'قدورة — طلب جاهز للاستلام',
+      bodyAr: 'افتح التطبيق واستلم الطلب من الفرع',
+    ));
   }
 
   void _syncCoordinatesFromUser() {
@@ -206,13 +245,22 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
           e.eventType.contains('assigned') ||
           e.eventType.contains('ready'),
     );
+    final locationUpdated = events.any(
+      (e) =>
+          e.eventType.contains('location') &&
+          (e.eventType.contains('updated') ||
+              e.eventType.contains('approved') ||
+              e.eventType.contains('changed')),
+    );
     final latest = events.last;
     await QadoraLocalAlerts.showUrgent(
-      titleAr: latest.titleAr.isEmpty
-          ? (isReadyOrAssigned
-              ? 'قدورة — طلب جاهز للاستلام'
-              : 'قدورة — تحديث طلب')
-          : latest.titleAr,
+      titleAr: locationUpdated
+          ? 'قدورة — تم تحديث موقع التسليم، راجع الدبوس والعنوان الجديد'
+          : (latest.titleAr.isEmpty
+              ? (isReadyOrAssigned
+                  ? 'قدورة — طلب جاهز للاستلام'
+                  : 'قدورة — تحديث طلب')
+              : latest.titleAr),
       bodyAr: latest.bodyAr,
       soundKey: isReadyOrAssigned ? 'urgent_order' : latest.soundKey,
       orderId: latest.orderId,
@@ -222,6 +270,7 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(orderAlertRinger.stop());
     unawaited(_realtime?.stop() ?? Future<void>.value());
     WidgetsBinding.instance.removeObserver(this);
     config.removeListener(_handleConfigChanged);
@@ -253,8 +302,9 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void clearPinError() {
-    if (_pinErrorAr != null) {
+    if (_pinErrorAr != null || _geofenceRejection != null) {
       _pinErrorAr = null;
+      _geofenceRejection = null;
       _safeNotify();
     }
   }
@@ -350,6 +400,7 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
       items: raw.items,
       auditLogs: raw.auditLogs,
       receipt: raw.receipt,
+      pendingLocationChange: raw.pendingLocationChange,
     );
   }
 
@@ -411,14 +462,39 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Branches the courier can register under. Loaded from the public
+  /// branches list; the chosen branch must match the branch whose manager
+  /// gave the courier the current 4-digit registration code.
+  Future<void> loadRegistrationBranches() async {
+    if (_isLoadingRegistrationBranches) return;
+    _isLoadingRegistrationBranches = true;
+    _registrationBranchesErrorAr = null;
+    _safeNotify();
+    try {
+      _registrationBranches = await authGateway.listRegistrationBranches();
+    } on ApiException catch (e) {
+      _registrationBranchesErrorAr = e.messageAr;
+    } catch (_) {
+      _registrationBranchesErrorAr =
+          'تعذر تحميل قائمة الفروع حاليًا — تحقق من الاتصال وحاول تاني';
+    } finally {
+      _isLoadingRegistrationBranches = false;
+      _safeNotify();
+    }
+  }
+
   Future<bool> registerCourier({
     required String name,
     required String phone,
     required String password,
     required bool rememberMe,
+    required String? branchId,
+    required String courierRegistrationCode,
   }) async {
     final cleanName = name.trim();
     final cleanPhone = P1Formatters.toWesternDigits(phone).trim();
+    final cleanCode =
+        normalizeCourierRegistrationCode(courierRegistrationCode);
 
     if (cleanName.length < 3) {
       _authErrorAr = 'أدخل الاسم الكامل للمندوب (3 أحرف على الأقل)';
@@ -436,6 +512,17 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
       _safeNotify();
       return false;
     }
+    if (branchId == null || branchId.trim().isEmpty) {
+      _authErrorAr = 'اختر الفرع اللي هتشتغل معاه الأول';
+      _safeNotify();
+      return false;
+    }
+    if (!isValidCourierRegistrationCode(cleanCode)) {
+      _authErrorAr =
+          'كود تسجيل الدليفري لازم يكون 4 أرقام — اطلب الكود الحالي من مسؤول الفرع في المطعم';
+      _safeNotify();
+      return false;
+    }
 
     _isAuthBusy = true;
     _authErrorAr = null;
@@ -447,6 +534,8 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
         phone: cleanPhone,
         password: password,
         role: UserRole.courier,
+        branchId: branchId.trim(),
+        courierRegistrationCode: cleanCode,
       );
       await config.saveSession(session, persist: rememberMe);
       _currentLat = session.user.lat;
@@ -461,7 +550,9 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
       return true;
     } on ApiException catch (e) {
       _isAuthBusy = false;
-      _authErrorAr = e.messageAr;
+      // Wrong/expired code: clear Arabic message, form data stays put so
+      // the courier only retypes the fresh code from the branch manager.
+      _authErrorAr = courierRegistrationErrorAr(e.code, e.messageAr);
       _safeNotify();
       return false;
     } catch (_) {
@@ -473,6 +564,7 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> logout() async {
+    await orderAlertRinger.stop();
     await pushRegistrar.unregisterOnLogout();
     await _realtime?.stop(resetCursor: true);
     _workspaceBootstrapped = false;
@@ -735,12 +827,23 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
     if (_isDeliveringPin) return false;
     _isDeliveringPin = true;
     _pinErrorAr = null;
+    _geofenceRejection = null;
     _safeNotify();
 
     try {
+      // Fresh GPS fix for the server geofence check; fall back to the last
+      // known coordinates when a fix is unavailable right now.
+      final gps = await locationProvider.resolveCurrentLocation();
+      final lat = gps.acquired ? gps.lat : _currentLat;
+      final lng = gps.acquired ? gps.lng : _currentLng;
+      if (lat != null) _currentLat = lat;
+      if (lng != null) _currentLng = lng;
       final deliveredRaw = await courierGateway.deliverOrderWithPin(
         orderId: current.id,
         pin: pin,
+        lat: lat,
+        lng: lng,
+        accuracyMeters: gps.acquired ? gps.accuracyMeters : null,
       );
       final delivered = _sanitizeCourierOrder(deliveredRaw);
 
@@ -779,7 +882,15 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
       return true;
     } on ApiException catch (e) {
       _isDeliveringPin = false;
-      _pinErrorAr = e.messageAr;
+      if (isGeofenceErrorCode(e.code)) {
+        _geofenceRejection = GeofenceRejection.fromDetails(
+          e.details,
+          serverMessageAr: e.messageAr,
+        );
+        _pinErrorAr = _geofenceRejection!.guidanceAr;
+      } else {
+        _pinErrorAr = e.messageAr;
+      }
       logger.warn(
         DiagCategory.security,
         'فشل التحقق من كود التسليم (${current.orderNumber})',
@@ -920,83 +1031,5 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
       _safeNotify();
       return false;
     }
-  }
-
-  // ---------------------------------------------------------------------------
-  // 5. 6-Digit Identity OTP Verification
-  // ---------------------------------------------------------------------------
-
-  Future<OtpChallengeResponse?> requestIdentityOtp() async {
-    final user = currentUser;
-    if (user == null) return null;
-    try {
-      final res = await authGateway.requestOtp(
-        phone: user.phone,
-        purpose: 'identity_verify',
-      );
-      _lastOtpChallenge = res;
-      _safeNotify();
-      return res;
-    } on ApiException catch (e) {
-      _operationErrorAr = e.messageAr;
-      _safeNotify();
-      return null;
-    }
-  }
-
-  Future<OtpVerifyResult> verifyIdentityOtp(String code) async {
-    final user = currentUser;
-    if (user == null) {
-      return const OtpVerifyResult(
-        verified: false,
-        message: 'يرجى تسجيل الدخول أولًا',
-        attemptsLeft: 0,
-        lockedUntil: 0,
-      );
-    }
-
-    final cleanCode = P1Formatters.toWesternDigits(code).trim();
-    final result = await authGateway.verifyOtp(
-      phone: user.phone,
-      code: cleanCode,
-      purpose: 'identity_verify',
-    );
-
-    if (result.verified) {
-      try {
-        final refreshed = await authGateway.fetchMe();
-        await config.updateUser(
-          refreshed.verifiedIdentity
-              ? refreshed
-              : UserModel(
-                  id: refreshed.id,
-                  name: refreshed.name,
-                  phone: refreshed.phone,
-                  role: refreshed.role,
-                  branchId: refreshed.branchId,
-                  isOnline: refreshed.isOnline,
-                  lat: refreshed.lat,
-                  lng: refreshed.lng,
-                  verifiedIdentity: true,
-                ),
-        );
-      } catch (_) {
-        await config.updateUser(
-          UserModel(
-            id: user.id,
-            name: user.name,
-            phone: user.phone,
-            role: user.role,
-            branchId: user.branchId,
-            isOnline: user.isOnline,
-            lat: user.lat,
-            lng: user.lng,
-            verifiedIdentity: true,
-          ),
-        );
-      }
-      _safeNotify();
-    }
-    return result;
   }
 }

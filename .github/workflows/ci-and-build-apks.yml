@@ -67,7 +67,7 @@ jobs:
 
       - name: Run deterministic server test suite
         working-directory: server
-        run: node --test tests/p1_server.test.ts tests/e2e_realistic_flow.test.ts tests/qadora_update.test.ts
+        run: node --test tests/*.test.ts
 
   shared-tests:
     name: Shared Package Analyze & Tests

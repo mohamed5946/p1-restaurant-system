@@ -149,6 +149,11 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
   bool _loadingOrders = false;
   bool _submittingOrder = false;
   bool _cancellingOrder = false;
+  bool _quotingLocationChange = false;
+  bool _confirmingLocationChange = false;
+  OrderLocationQuote? _locationChangeQuote;
+  String? _locationChangeQuoteOrderId;
+  String? _locationChangeErrorAr;
   bool _autoRefreshOrders = true;
   bool _appInForeground = true;
 
@@ -262,6 +267,11 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
   bool get loadingOrders => _loadingOrders;
   bool get submittingOrder => _submittingOrder;
   bool get cancellingOrder => _cancellingOrder;
+  bool get quotingLocationChange => _quotingLocationChange;
+  bool get confirmingLocationChange => _confirmingLocationChange;
+  OrderLocationQuote? get locationChangeQuote => _locationChangeQuote;
+  String? get locationChangeQuoteOrderId => _locationChangeQuoteOrderId;
+  String? get locationChangeErrorAr => _locationChangeErrorAr;
   bool get autoRefreshOrders => _autoRefreshOrders;
 
   String get selectedCategoryId => _selectedCategoryId;
@@ -1222,6 +1232,111 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
       _submittingOrder = false;
       notifyListeners();
       rethrow;
+    }
+  }
+
+  void clearLocationChangeQuote() {
+    _locationChangeQuote = null;
+    _locationChangeQuoteOrderId = null;
+    _locationChangeErrorAr = null;
+    notifyListeners();
+  }
+
+  /// Step 1 of moving an active order's pin: server quote (extra COD fee,
+  /// zone, branch approval). Returns null + [locationChangeErrorAr] on failure.
+  Future<OrderLocationQuote?> quoteOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+  }) async {
+    if (!point.isValid) {
+      _locationChangeErrorAr = 'حط الدبوس على العمارة بالظبط الأول';
+      notifyListeners();
+      return null;
+    }
+    _quotingLocationChange = true;
+    _locationChangeErrorAr = null;
+    notifyListeners();
+    try {
+      final quote = await customerGateway.quoteOrderLocationChange(
+        orderId: orderId,
+        point: point,
+        label: label,
+        area: area,
+        street: street,
+        landmark: landmark,
+      );
+      _locationChangeQuote = quote;
+      _locationChangeQuoteOrderId = orderId;
+      return quote;
+    } on ApiException catch (e) {
+      _locationChangeErrorAr = e.messageAr;
+      return null;
+    } catch (_) {
+      _locationChangeErrorAr = 'تعذر حساب تكلفة تغيير الموقع حاليًا — حاول تاني';
+      return null;
+    } finally {
+      _quotingLocationChange = false;
+      notifyListeners();
+    }
+  }
+
+  /// Step 2: confirm. Extra fee must be explicitly accepted when the
+  /// quote says so; the order may come back pending branch approval.
+  Future<OrderModel?> confirmOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+    required bool acceptExtraFee,
+  }) async {
+    final quote = _locationChangeQuoteOrderId == orderId
+        ? _locationChangeQuote
+        : null;
+    if (quote != null && quote.hasExtraFee && !acceptExtraFee) {
+      _locationChangeErrorAr =
+          'لازم توافق على فرق رسوم التوصيل الإضافي الأول';
+      notifyListeners();
+      return null;
+    }
+    _confirmingLocationChange = true;
+    _locationChangeErrorAr = null;
+    notifyListeners();
+    try {
+      final updated = await customerGateway.confirmOrderLocationChange(
+        orderId: orderId,
+        point: point,
+        label: label,
+        area: area,
+        street: street,
+        landmark: landmark,
+        acceptExtraFee: acceptExtraFee,
+      );
+      final idx = _orders.indexWhere((o) => o.id == orderId);
+      if (idx != -1) {
+        final copy = List<OrderModel>.from(_orders);
+        copy[idx] = updated;
+        _orders = copy;
+      } else {
+        _orders = <OrderModel>[updated, ..._orders];
+      }
+      _locationChangeQuote = null;
+      _locationChangeQuoteOrderId = null;
+      return updated;
+    } on ApiException catch (e) {
+      _locationChangeErrorAr = e.messageAr;
+      return null;
+    } catch (_) {
+      _locationChangeErrorAr = 'تعذر تأكيد تغيير موقع التسليم حاليًا — حاول تاني';
+      return null;
+    } finally {
+      _confirmingLocationChange = false;
+      notifyListeners();
     }
   }
 

@@ -15,6 +15,22 @@ const upgradeSql = fs.readFileSync(
   path.join(__dirname, '../migrations/0003_qadora_production_upgrade.sql'),
   'utf8',
 );
+const realtimeSql = fs.readFileSync(
+  path.join(__dirname, '../migrations/0004_qadora_realtime_security_perf.sql'),
+  'utf8',
+);
+const courierCodeSql = fs.readFileSync(
+  path.join(__dirname, '../migrations/0005_courier_registration_codes.sql'),
+  'utf8',
+);
+const locationSql = fs.readFileSync(
+  path.join(__dirname, '../migrations/0006_location_geofence.sql'),
+  'utf8',
+);
+const slaSql = fs.readFileSync(
+  path.join(__dirname, '../migrations/0007_sla_realtime_events.sql'),
+  'utf8',
+);
 
 async function createQadoraHarness(opts?: {
   demoOtpHint?: boolean;
@@ -28,6 +44,10 @@ async function createQadoraHarness(opts?: {
   await db.execScript(initSql);
   await db.execScript(seedSql);
   await db.execScript(upgradeSql);
+  await db.execScript(realtimeSql);
+  await db.execScript(courierCodeSql);
+  await db.execScript(locationSql);
+  await db.execScript(slaSql);
   if (opts?.seedTestVoucher !== false) {
     await db.execute(
       `INSERT INTO vouchers (
@@ -40,7 +60,7 @@ async function createQadoraHarness(opts?: {
 
   const app = createApp(db, {
     jwtSecret: `qadora_secret_${crypto.randomUUID()}_${crypto.randomUUID()}`,
-    slaAcceptSeconds: 180,
+    slaAcceptSeconds: 600,
     autoTransferSeconds: 300,
     demoOtpHint: opts?.demoOtpHint ?? true,
     allowDemoSeed: opts?.allowDemoSeed ?? false,
@@ -569,6 +589,12 @@ test('3. Atomic Cancel vs Accept Race, Voucher Restoration, Failed Delivery & Br
       })
     ).json.token,
   );
+  const courierCodeRes = await request(
+    'GET',
+    '/api/v1/admin/courier-registration-code?branchId=br_main',
+    { token: ownerToken, nowMs: t0 },
+  );
+  assert.equal(courierCodeRes.status, 200, JSON.stringify(courierCodeRes.json));
   const courierToken = String(
     (
       await request('POST', '/api/v1/auth/register', {
@@ -576,6 +602,8 @@ test('3. Atomic Cancel vs Accept Race, Voucher Restoration, Failed Delivery & Br
         body: {
           name: 'كابتن طارق',
           phone: '01288889999',
+          branchId: 'br_main',
+          courierRegistrationCode: String(courierCodeRes.json.code),
           password: 'CourPassword1',
           role: 'courier',
         },

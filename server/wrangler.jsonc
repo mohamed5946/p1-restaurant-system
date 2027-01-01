@@ -21,14 +21,18 @@
   "vars": {
     "ENVIRONMENT": "production",
     "TRIAL_MODE": "false",
-    "SLA_ACCEPT_SECONDS": "180",
-    "AUTO_TRANSFER_SECONDS": "300",
+    "SLA_ACCEPT_SECONDS": "600",
+    "AUTO_TRANSFER_SECONDS": "300", // grace AFTER the 600s approval deadline (transfer ~15min)
     "DEMO_OTP_HINT": "false",
     "ALLOW_DEMO_SEED": "false",
     "ENFORCE_SENSITIVE_OTP": "true",
     "ALLOWED_ORIGINS": "",
-    "OTP_CHANNEL": "none"
+    "OTP_CHANNEL": "none",
+    "DELIVERY_GEOFENCE_RADIUS_METERS": "200",
+    "LOCATION_EDIT_EXTRA_FEE_PER_KM_PIASTERS": "500"
   },
+  // Every minute: approval-window (600s) expiry event + auto-transfer sweep.
+  "triggers": { "crons": ["* * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",

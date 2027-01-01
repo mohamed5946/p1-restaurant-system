@@ -39,7 +39,7 @@ class QadoraPalette {
 }
 
 /// Official Qadora logo (KADDOURA / KOSHARY & PIZZA) from the single
-/// master asset `shared/assets/brand/qadora_logo.png` — swapping that one
+/// pack master, bundled as `shared/assets/brand/qadora_logo_512.png` — swapping that one
 /// file (plus regenerated icons) rebrands every header/login/profile.
 /// Falls back to the typographic mark if the asset ever fails to load.
 class QadoraBrandMark extends StatelessWidget {

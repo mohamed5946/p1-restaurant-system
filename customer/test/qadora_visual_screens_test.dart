@@ -34,8 +34,14 @@ class _VisualCustAuth implements AuthGateway {
     required String phone,
     required String password,
     required UserRole role,
+    String? branchId,
+    String? courierRegistrationCode,
   }) =>
       throw UnimplementedError();
+
+  @override
+  Future<List<BranchModel>> listRegistrationBranches() async =>
+      const <BranchModel>[];
 
   @override
   Future<AuthSession> bootstrapFirstOwner({
@@ -179,6 +185,36 @@ class _VisualCustGateway implements CustomerCatalogAndOrderGateway {
 
   @override
   Future<OrderModel> cancelOrder({required String orderId, String? reason}) =>
+      throw UnimplementedError();
+
+
+  @override
+  Future<OrderLocationQuote> quoteOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+  }) async =>
+      const OrderLocationQuote(
+        distanceKm: 3,
+        deliveryFeePiasters: 2500,
+        feeDifferencePiasters: 0,
+        insideZone: true,
+        requiresBranchApproval: false,
+      );
+
+  @override
+  Future<OrderModel> confirmOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+    required bool acceptExtraFee,
+  }) =>
       throw UnimplementedError();
 
   @override

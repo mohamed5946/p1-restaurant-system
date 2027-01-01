@@ -2,10 +2,19 @@ import type { OrderStatus, UserRole } from './types.ts';
 
 export class OrderTransitionError extends Error {
   readonly statusCode: number;
-  constructor(message: string, statusCode: number = 400) {
+  readonly errorCode: string;
+  readonly details?: Record<string, unknown>;
+  constructor(
+    message: string,
+    statusCode: number = 400,
+    errorCode: string = 'ORDER_STATE_ERROR',
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = 'OrderTransitionError';
     this.statusCode = statusCode;
+    this.errorCode = errorCode;
+    this.details = details;
   }
 }
 

@@ -59,12 +59,17 @@ Map<String, dynamic> _orderJson({
 }
 
 class _FakeLocation implements CourierLocationProvider {
-  @override
-  Future<CourierGpsResult> resolveCurrentLocation() async =>
+  CourierGpsResult result =
       const CourierGpsResult(acquired: false, statusAr: 'بدون GPS في الاختبار');
+
+  @override
+  Future<CourierGpsResult> resolveCurrentLocation() async => result;
 }
 
 class _FakeAuth implements AuthGateway {
+  String? lastBranchId;
+  String? lastCourierCode;
+  ApiException? registerError;
   @override
   Future<ServerHealthStatus> checkServerHealth() async =>
       const ServerHealthStatus(
@@ -97,12 +102,40 @@ class _FakeAuth implements AuthGateway {
     required String phone,
     required String password,
     required UserRole role,
+    String? branchId,
+    String? courierRegistrationCode,
   }) async {
+    lastBranchId = branchId;
+    lastCourierCode = courierRegistrationCode;
+    final err = registerError;
+    if (err != null) throw err;
     return AuthSession(
       token: 'fake-token',
       user: UserModel(id: 'usr_new', name: name, phone: phone, role: role),
     );
   }
+
+  @override
+  Future<List<BranchModel>> listRegistrationBranches() async =>
+      <BranchModel>[
+        const BranchModel(
+          id: 'br_qd1',
+          nameAr: 'قدورة — الفرع الرئيسي',
+          nameEn: 'Main',
+          addressAr: 'الشارع العمومي',
+          lat: 30.06,
+          lng: 31.33,
+          deliveryRadiusKm: 5,
+          zones: <String>[],
+          isOpen: true,
+          maxActiveOrders: 25,
+          activeOrdersCount: 0,
+          prepBaseMinutes: 12,
+          deliveryFeePiasters: 2500,
+          printerIp: '',
+          printerPort: 9100,
+        ),
+      ];
 
   @override
   Future<AuthSession> bootstrapFirstOwner({
@@ -144,6 +177,10 @@ class _FakeAuth implements AuthGateway {
 
 class _FakeCourierGateway implements CourierOperationsGateway {
   final String correctPin = '4829';
+  double? lastDeliverLat;
+  double? lastDeliverLng;
+  double? lastDeliverAccuracy;
+  ApiException? deliverError;
   bool courierOnline = true;
   final List<Map<String, dynamic>> ready = <Map<String, dynamic>>[
     _orderJson(id: 'o1', number: 'QD-1001', status: 'ready'),
@@ -204,7 +241,15 @@ class _FakeCourierGateway implements CourierOperationsGateway {
   Future<OrderModel> deliverOrderWithPin({
     required String orderId,
     required String pin,
+    double? lat,
+    double? lng,
+    double? accuracyMeters,
   }) async {
+    final err = deliverError;
+    if (err != null) throw err;
+    lastDeliverLat = lat;
+    lastDeliverLng = lng;
+    lastDeliverAccuracy = accuracyMeters;
     if (pin != correctPin) {
       throw const ApiException(
         statusCode: 400,
@@ -431,6 +476,144 @@ void main() {
         find.byKey(const ValueKey<String>('report_failed_delivery_btn')),
         findsOneWidget,
       );
+      vm.dispose();
+    },
+  );
+
+  test(
+    'courier registration requires branch + 4-digit code and passes both to server',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final logger = DiagnosticsLogger();
+      final config =
+          ServerConfigController(storagePrefix: 't_courier_reg', logger: logger);
+      await config.load();
+      final auth = _FakeAuth();
+      final vm = CourierViewModel(
+        config: config,
+        authGateway: auth,
+        courierGateway: _FakeCourierGateway(),
+        logger: logger,
+        locationProvider: _FakeLocation(),
+      );
+
+      // No branch selected.
+      expect(
+        await vm.registerCourier(
+          name: 'كابتن جديد',
+          phone: '01012345678',
+          password: 'secret1',
+          rememberMe: false,
+          branchId: null,
+          courierRegistrationCode: '0427',
+        ),
+        isFalse,
+      );
+      expect(vm.authErrorAr, contains('اختر الفرع'));
+
+      // Code not 4 digits: rejected locally, server never called.
+      expect(
+        await vm.registerCourier(
+          name: 'كابتن جديد',
+          phone: '01012345678',
+          password: 'secret1',
+          rememberMe: false,
+          branchId: 'br_qd1',
+          courierRegistrationCode: '427',
+        ),
+        isFalse,
+      );
+      expect(vm.authErrorAr, contains('4 أرقام'));
+      expect(auth.lastCourierCode, isNull);
+
+      // Expired code: clear Arabic error from the server code.
+      auth.registerError = const ApiException(
+        statusCode: 400,
+        code: 'COURIER_CODE_EXPIRED',
+        messageAr: 'expired',
+      );
+      expect(
+        await vm.registerCourier(
+          name: 'كابتن جديد',
+          phone: '01012345678',
+          password: 'secret1',
+          rememberMe: false,
+          branchId: 'br_qd1',
+          courierRegistrationCode: '0427',
+        ),
+        isFalse,
+      );
+      expect(vm.authErrorAr, contains('انتهت صلاحيته'));
+      expect(auth.lastBranchId, 'br_qd1');
+      expect(auth.lastCourierCode, '0427');
+
+      // Fresh code succeeds.
+      auth.registerError = null;
+      expect(
+        await vm.registerCourier(
+          name: 'كابتن جديد',
+          phone: '01012345678',
+          password: 'secret1',
+          rememberMe: false,
+          branchId: 'br_qd1',
+          courierRegistrationCode: '9876',
+        ),
+        isTrue,
+      );
+      expect(vm.isLoggedIn, isTrue);
+      vm.dispose();
+    },
+  );
+
+  testWidgets(
+    'registration form shows branch + code field with explanation, profile has no identity OTP',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final logger = DiagnosticsLogger();
+      final config =
+          ServerConfigController(storagePrefix: 't_courier_reg_ui', logger: logger);
+      await config.load();
+      final vm = CourierViewModel(
+        config: config,
+        authGateway: _FakeAuth(),
+        courierGateway: _FakeCourierGateway(),
+        logger: logger,
+        locationProvider: _FakeLocation(),
+      );
+      await tester.pumpWidget(CourierApp(viewModel: vm));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('auth_mode_register')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('courier_branch_dropdown')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(
+            const ValueKey<String>('courier_registration_code_input')),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('اطلب الكود الحالي من مسؤول الفرع في المطعم'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('بيتجدد كل دقيقتين'), findsOneWidget);
+
+      await vm.login(
+        phone: '01098765432',
+        password: 'secret1',
+        rememberMe: false,
+      );
+      await tester.pumpAndSettle();
+      vm.setTab(3);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('open_identity_otp_modal_btn')),
+        findsNothing,
+      );
+      expect(find.textContaining('توثيق الهوية'), findsNothing);
+      expect(find.textContaining('6 أرقام'), findsNothing);
       vm.dispose();
     },
   );

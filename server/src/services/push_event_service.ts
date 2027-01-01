@@ -18,6 +18,11 @@ export interface RealtimeEventPayload {
   readonly titleAr: string;
   readonly bodyAr: string;
   readonly soundKey?: RealtimeSoundKey;
+  /**
+   * Small structured payload for stop-ringing/state sync on every device
+   * (e.g. {orderStatus, acceptDeadlineAt}). Never PIN/phone/coordinates.
+   */
+  readonly data?: Record<string, unknown>;
   readonly nowMs?: number;
 }
 
@@ -43,6 +48,7 @@ export interface StoredRealtimeEvent {
   readonly titleAr: string;
   readonly bodyAr: string;
   readonly soundKey: string;
+  readonly data: Record<string, unknown>;
   readonly createdAt: number;
 }
 
@@ -56,6 +62,7 @@ export function toClientEvent(event: StoredRealtimeEvent): Record<string, unknow
     titleAr: event.titleAr,
     bodyAr: event.bodyAr,
     soundKey: event.soundKey,
+    data: event.data ?? {},
     createdAt: event.createdAt,
   };
 }
@@ -66,6 +73,15 @@ export function rowToStoredEvent(row: Record<string, unknown>): StoredRealtimeEv
     roles = JSON.parse(String(row.target_roles_json || '[]')) as UserRole[];
   } catch {
     roles = [];
+  }
+  let data: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(String(row.data_json || '{}')) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      data = parsed as Record<string, unknown>;
+    }
+  } catch {
+    data = {};
   }
   return {
     seq: Number(row.seq),
@@ -78,6 +94,7 @@ export function rowToStoredEvent(row: Record<string, unknown>): StoredRealtimeEv
     titleAr: String(row.title_ar),
     bodyAr: String(row.body_ar),
     soundKey: String(row.sound_key ?? 'order_update'),
+    data,
     createdAt: Number(row.created_at),
   };
 }
@@ -217,8 +234,8 @@ export class PushEventService {
     const inserted = await this.db.queryFirst<{ seq: number }>(
       `INSERT INTO realtime_events (
          event_type, order_id, branch_id, customer_id, courier_id,
-         target_roles_json, title_ar, body_ar, sound_key, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         target_roles_json, title_ar, body_ar, sound_key, data_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        RETURNING seq`,
       [
         event.eventType,
@@ -230,6 +247,7 @@ export class PushEventService {
         event.titleAr,
         event.bodyAr,
         sound,
+        JSON.stringify(event.data ?? {}),
         nowMs,
       ],
     );
@@ -244,6 +262,7 @@ export class PushEventService {
       titleAr: event.titleAr,
       bodyAr: event.bodyAr,
       soundKey: sound,
+      data: event.data ?? {},
       createdAt: nowMs,
     };
 
@@ -359,6 +378,12 @@ export class PushEventService {
             branchId: event.branchId,
             soundKey: event.soundKey,
             seq: event.seq,
+            orderStatus:
+              typeof event.data?.orderStatus === 'string' ? event.data.orderStatus : undefined,
+            acceptDeadlineAt:
+              typeof event.data?.acceptDeadlineAt === 'number'
+                ? event.data.acceptDeadlineAt
+                : undefined,
           }),
         })),
       );

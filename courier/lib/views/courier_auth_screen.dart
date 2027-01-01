@@ -23,6 +23,8 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
   final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _phoneCtrl = TextEditingController();
   final TextEditingController _passwordCtrl = TextEditingController();
+  final TextEditingController _codeCtrl = TextEditingController();
+  String? _selectedBranchId;
 
   bool _isRegisterMode = false;
   bool _obscurePassword = true;
@@ -33,6 +35,7 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
     _nameCtrl.dispose();
     _phoneCtrl.dispose();
     _passwordCtrl.dispose();
+    _codeCtrl.dispose();
     super.dispose();
   }
 
@@ -44,6 +47,8 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
         phone: _phoneCtrl.text,
         password: _passwordCtrl.text,
         rememberMe: _rememberMe,
+        branchId: _selectedBranchId,
+        courierRegistrationCode: _codeCtrl.text,
       );
     } else {
       await widget.viewModel.login(
@@ -226,6 +231,11 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                                           setState(
                                             () => _isRegisterMode = true,
                                           );
+                                          if (vm
+                                              .registrationBranches
+                                              .isEmpty) {
+                                            vm.loadRegistrationBranches();
+                                          }
                                         },
                                 ),
                               ),
@@ -326,6 +336,169 @@ class _CourierAuthScreenState extends State<CourierAuthScreen> {
                             ),
                           ),
                         ),
+                        if (_isRegisterMode) ...[
+                          const SizedBox(height: 14),
+                          const Text(
+                            'الفرع اللي هتشتغل معاه',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: CourierPalette.secondaryInk,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          if (vm.isLoadingRegistrationBranches)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 10),
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 17,
+                                    height: 17,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.2,
+                                      color: CourierPalette.royalPurple,
+                                    ),
+                                  ),
+                                  SizedBox(width: 9),
+                                  Text(
+                                    'جارٍ تحميل الفروع…',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: CourierPalette.secondaryInk,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else if (vm.registrationBranches.isEmpty)
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    'تعذر تحميل الفروع حاليًا',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: CourierPalette.dangerRed,
+                                    ),
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  key: const ValueKey<String>(
+                                    'courier_branches_retry_btn',
+                                  ),
+                                  onPressed: busy
+                                      ? null
+                                      : vm.loadRegistrationBranches,
+                                  icon: const Icon(Icons.refresh_rounded,
+                                      size: 17),
+                                  label: const Text('حاول تاني'),
+                                ),
+                              ],
+                            )
+                          else
+                            DropdownButtonFormField<String>(
+                              key: const ValueKey<String>(
+                                'courier_branch_dropdown',
+                              ),
+                              initialValue: vm.registrationBranches.any(
+                                      (b) => b.id == _selectedBranchId)
+                                  ? _selectedBranchId
+                                  : null,
+                              hint: const Text('اختر الفرع'),
+                              decoration: const InputDecoration(
+                                prefixIcon:
+                                    Icon(Icons.storefront_rounded),
+                              ),
+                              items: vm.registrationBranches
+                                  .map(
+                                    (b) => DropdownMenuItem<String>(
+                                      value: b.id,
+                                      child: Text(b.nameAr),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: busy
+                                  ? null
+                                  : (v) {
+                                      vm.clearAuthError();
+                                      setState(
+                                          () => _selectedBranchId = v);
+                                    },
+                            ),
+                          const SizedBox(height: 14),
+                          const Text(
+                            'كود تسجيل الدليفري (4 أرقام)',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: CourierPalette.secondaryInk,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Directionality(
+                            textDirection: TextDirection.ltr,
+                            child: TextField(
+                              key: const ValueKey<String>(
+                                'courier_registration_code_input',
+                              ),
+                              controller: _codeCtrl,
+                              enabled: !busy,
+                              keyboardType: TextInputType.number,
+                              textInputAction: TextInputAction.done,
+                              maxLength: 4,
+                              inputFormatters: <TextInputFormatter>[
+                                const WesternDigitsTextInputFormatter(),
+                                FilteringTextInputFormatter.digitsOnly,
+                                LengthLimitingTextInputFormatter(4),
+                              ],
+                              onChanged: (_) => vm.clearAuthError(),
+                              onSubmitted: (_) => _submit(),
+                              style: const TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 6,
+                              ),
+                              decoration: const InputDecoration(
+                                hintText: '0000',
+                                counterText: '',
+                                prefixIcon: Icon(Icons.pin_rounded),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.all(11),
+                            decoration: BoxDecoration(
+                              color: CourierPalette.goldWash,
+                              borderRadius: BorderRadius.circular(13),
+                            ),
+                            child: const Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.info_outline_rounded,
+                                  size: 18,
+                                  color: CourierPalette.goldInk,
+                                ),
+                                SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'اطلب الكود الحالي من مسؤول الفرع في المطعم، الكود بيتجدد كل دقيقتين وبيستخدم مرة واحدة',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: CourierPalette.goldInk,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 14),
 
                         // Remember me row with P1AnimatedToggle (zero ON/OFF text!)

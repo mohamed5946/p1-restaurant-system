@@ -52,8 +52,14 @@ class _VisualRestAuth implements AuthGateway {
     required String phone,
     required String password,
     required UserRole role,
+    String? branchId,
+    String? courierRegistrationCode,
   }) =>
       throw UnimplementedError();
+
+  @override
+  Future<List<BranchModel>> listRegistrationBranches() async =>
+      const <BranchModel>[];
 
   @override
   Future<AuthSession> bootstrapFirstOwner({
@@ -74,6 +80,24 @@ class _VisualRestAuth implements AuthGateway {
   @override
   Future<OtpVerifyResult> verifyOtp({required String phone, required String code, String purpose = 'identity_verify'}) =>
       throw UnimplementedError();
+}
+
+class _VisualCourierCodeGateway implements CourierRegistrationCodeGateway {
+  @override
+  Future<CourierRegistrationCode> fetchCourierRegistrationCode({
+    required String branchId,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // ~90s left so the ring is visibly part-way through its 2 minutes.
+    return CourierRegistrationCode(
+      branchId: branchId,
+      code: '0427',
+      expiresAtMs: now + 90000,
+      serverTimeMs: now - 30000,
+      receivedAtLocalMs: now - 30000,
+      ttlSeconds: 120,
+    );
+  }
 }
 
 class _VisualRestGateway implements BranchOperationsGateway, OwnerAdminGateway {
@@ -196,6 +220,23 @@ class _VisualRestGateway implements BranchOperationsGateway, OwnerAdminGateway {
 
   @override
   Future<OrderModel> transferOrder({required String orderId, required String targetBranchId, required String reason}) =>
+      throw UnimplementedError();
+
+
+  @override
+  Future<OrderModel> decideOrderLocationChange({
+    required String orderId,
+    required bool approve,
+    String reason = '',
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<OrderModel> overrideDeliveryGeofence({
+    required String orderId,
+    required String reason,
+    required String pin,
+  }) =>
       throw UnimplementedError();
 
   @override
@@ -429,6 +470,7 @@ void main() {
       authGateway: _VisualRestAuth(),
       branchGateway: gw,
       ownerGateway: gw,
+      courierCodeGateway: _VisualCourierCodeGateway(),
       spooler: spooler,
       logger: logger,
       enableAutoPolling: false,
@@ -438,7 +480,11 @@ void main() {
     await tester.pumpAndSettle();
 
     await vm.login(phone: '01011223344', password: 'Password1');
-    await tester.pumpAndSettle();
+    await vm.refreshCourierRegistrationCode();
+    // The code ring ticks every 100ms, so pump fixed frames instead of
+    // pumpAndSettle (which would never settle while the ring animates).
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
     // 03 Branch Operations
     await expectLater(
@@ -448,7 +494,8 @@ void main() {
 
     // 02 Owner Dashboard
     await tester.tap(find.text('لوحة المالك'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     await expectLater(
       find.byType(RestaurantApp),
       matchesGoldenFile('goldens/02_qadora_owner_dashboard.png'),

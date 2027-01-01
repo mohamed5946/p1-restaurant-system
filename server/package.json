@@ -8,7 +8,8 @@
     "dev": "wrangler dev --ip 0.0.0.0 --port 8787",
     "db:migrate:local": "wrangler d1 migrations apply p1-restaurant-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply p1-restaurant-db --remote",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "load-test": "node scripts/load_test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20261201.0",

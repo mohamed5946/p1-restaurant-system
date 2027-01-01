@@ -1,4 +1,5 @@
 import type { IDatabaseAdapter } from '../contracts/database.ts';
+import { LocationValidationError, requireValidPin } from '../domain/geo.ts';
 import type {
   BranchRecord,
   CategoryView,
@@ -100,6 +101,45 @@ function sanitizeOptionGroupsInput(rawGroups: unknown): MenuOptionGroup[] {
   return groups;
 }
 
+/** Branch field validation: invalid values are rejected, never silently
+ * ignored or clamped, so a manager typo cannot move a branch pin or fee. */
+function branchFieldError(message: string): LocationValidationError {
+  return new LocationValidationError(message, 400, 'BRANCH_FIELD_INVALID');
+}
+function validBranchText(value: string | undefined, existing: string, labelAr: string, min: number): string {
+  if (value === undefined) return existing;
+  const clean = value.trim();
+  if (clean.length < min || clean.length > 200) {
+    throw branchFieldError(`${labelAr} يجب أن يكون بين ${min} و 200 حرف`);
+  }
+  return clean;
+}
+function validBranchNumber(
+  value: number | undefined,
+  existing: number,
+  labelAr: string,
+  min: number,
+  max: number,
+  integer: boolean,
+): number {
+  if (value === undefined) return existing;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw branchFieldError(`${labelAr} يجب أن يكون رقمًا بين ${min} و ${max}`);
+  }
+  return integer ? Math.floor(value) : value;
+}
+function validBranchZones(zones: readonly string[] | undefined, existing: readonly string[]): string[] {
+  if (zones === undefined) return [...existing];
+  if (zones.length > 100) throw branchFieldError('عدد مناطق التوصيل يتجاوز الحد المسموح (100)');
+  return zones.map((z) => {
+    const clean = String(z).trim();
+    if (clean.length === 0 || clean.length > 80) {
+      throw branchFieldError('اسم منطقة التوصيل يجب أن يكون بين 1 و 80 حرفًا');
+    }
+    return clean;
+  });
+}
+
 export class CatalogRepository {
   private readonly db: IDatabaseAdapter;
 
@@ -168,38 +208,40 @@ export class CatalogRepository {
     readonly printerPort?: number;
   }): Promise<BranchRecord> {
     const existing = await this.getBranchById(params.branchId);
-    if (!existing) throw new Error('الفرع غير موجود');
+    if (!existing) {
+      throw new LocationValidationError('الفرع غير موجود', 404, 'BRANCH_NOT_FOUND');
+    }
 
-    const nextNameAr = params.nameAr?.trim() || existing.nameAr;
-    const nextNameEn = params.nameEn?.trim() || existing.nameEn;
-    const nextAddressAr = params.addressAr?.trim() || existing.addressAr;
-    const nextLat =
-      typeof params.lat === 'number' && Number.isFinite(params.lat) ? params.lat : existing.lat;
-    const nextLng =
-      typeof params.lng === 'number' && Number.isFinite(params.lng) ? params.lng : existing.lng;
-    const nextRadius =
-      typeof params.deliveryRadiusKm === 'number' && params.deliveryRadiusKm > 0
-        ? params.deliveryRadiusKm
-        : existing.deliveryRadiusKm;
-    const nextZones = params.zones ? JSON.stringify(params.zones) : JSON.stringify(existing.zones);
-    const nextFee =
-      typeof params.deliveryFeePiasters === 'number' && params.deliveryFeePiasters >= 0
-        ? Math.floor(params.deliveryFeePiasters)
-        : existing.deliveryFeePiasters;
-    const nextPrep =
-      typeof params.prepBaseMinutes === 'number' && params.prepBaseMinutes >= 1
-        ? Math.floor(params.prepBaseMinutes)
-        : existing.prepBaseMinutes;
+    const nextNameAr = validBranchText(params.nameAr, existing.nameAr, 'اسم الفرع', 2);
+    const nextNameEn =
+      params.nameEn === undefined ? existing.nameEn : params.nameEn.trim().slice(0, 200);
+    const nextAddressAr = validBranchText(params.addressAr, existing.addressAr, 'عنوان الفرع', 3);
+    // Exact branch pin: lat/lng move together or not at all, always in range.
+    // Routing, delivery zone and fee read these stored coordinates.
+    const pin =
+      params.lat === undefined && params.lng === undefined
+        ? { lat: existing.lat, lng: existing.lng }
+        : requireValidPin(params.lat, params.lng, 'موقع الفرع');
+    const nextLat = pin.lat;
+    const nextLng = pin.lng;
+    const nextRadius = validBranchNumber(
+      params.deliveryRadiusKm, existing.deliveryRadiusKm, 'نطاق التوصيل (كم)', 0.1, 100, false,
+    );
+    const nextZones = JSON.stringify(validBranchZones(params.zones, existing.zones));
+    const nextFee = validBranchNumber(
+      params.deliveryFeePiasters, existing.deliveryFeePiasters, 'رسوم التوصيل', 0, 1_000_000, true,
+    );
+    const nextPrep = validBranchNumber(
+      params.prepBaseMinutes, existing.prepBaseMinutes, 'زمن التحضير الأساسي', 1, 240, true,
+    );
     const nextOpen = params.isOpen !== undefined ? (params.isOpen ? 1 : 0) : existing.isOpen ? 1 : 0;
-    const nextCap =
-      params.maxActiveOrders !== undefined
-        ? Math.max(1, Math.min(500, Math.floor(params.maxActiveOrders)))
-        : existing.maxActiveOrders;
-    const nextIp = params.printerIp !== undefined ? params.printerIp.trim() : existing.printerIp;
-    const nextPort =
-      params.printerPort !== undefined
-        ? Math.max(1, Math.min(65535, Math.floor(params.printerPort)))
-        : existing.printerPort;
+    const nextCap = validBranchNumber(
+      params.maxActiveOrders, existing.maxActiveOrders, 'الحد الأقصى للطلبات النشطة', 1, 500, true,
+    );
+    const nextIp = params.printerIp !== undefined ? params.printerIp.trim().slice(0, 64) : existing.printerIp;
+    const nextPort = validBranchNumber(
+      params.printerPort, existing.printerPort, 'منفذ الطابعة', 1, 65535, true,
+    );
 
     await this.db.execute(
       `UPDATE branches
@@ -247,11 +289,16 @@ export class CatalogRepository {
     readonly printerPort?: number;
   }): Promise<BranchRecord> {
     if (params.nameAr.trim().length < 2) {
-      throw new Error('اسم الفرع مطلوب');
+      throw branchFieldError('اسم الفرع مطلوب');
     }
     if (params.addressAr.trim().length < 3) {
-      throw new Error('عنوان الفرع التفصيلي مطلوب');
+      throw branchFieldError('عنوان الفرع التفصيلي مطلوب');
     }
+    // Exact branch pin is mandatory at creation: no silent default location.
+    const pin = requireValidPin(params.lat, params.lng, 'موقع الفرع');
+    const radiusKm = validBranchNumber(params.deliveryRadiusKm, 8.5, 'نطاق التوصيل (كم)', 0.1, 100, false);
+    const feePiasters = validBranchNumber(params.deliveryFeePiasters, 2500, 'رسوم التوصيل', 0, 1_000_000, true);
+    const zones = validBranchZones(params.zones, []);
     const id = params.id?.trim() || `br_${crypto.randomUUID().slice(0, 8)}`;
     await this.db.execute(
       `INSERT INTO branches (
@@ -264,13 +311,13 @@ export class CatalogRepository {
         params.nameAr.trim(),
         (params.nameEn ?? params.nameAr).trim() || params.nameAr.trim(),
         params.addressAr.trim(),
-        params.lat,
-        params.lng,
-        params.deliveryRadiusKm ?? 8.5,
-        JSON.stringify(params.zones),
+        pin.lat,
+        pin.lng,
+        radiusKm,
+        JSON.stringify(zones),
         params.maxActiveOrders ?? 25,
         params.prepBaseMinutes ?? 15,
-        Math.max(0, Math.floor(params.deliveryFeePiasters)),
+        feePiasters,
         (params.printerIp ?? '').trim(),
         params.printerPort ?? 9100,
         Date.now(),
@@ -492,20 +539,90 @@ export class CatalogRepository {
     return row ? this.mapMenuItemRow(row, new Set<string>()) : null;
   }
 
+  /**
+   * Menus for every branch in 2 queries total (was 2 per branch): this is
+   * on the order-creation/routing hot path, where D1 round trips dominate.
+   * Semantics match listMenuForBranch(branchId, includeUnavailable=true,
+   * includeUnpublished=false) per branch.
+   */
   async getMenusByBranchMap(
     branches: readonly BranchRecord[],
   ): Promise<Map<string, Map<string, MenuItemView>>> {
-    const perBranch = await Promise.all(
-      branches.map(async (b) => ({
-        branchId: b.id,
-        items: await this.listMenuForBranch(b.id, true, false),
-      })),
-    );
     const out = new Map<string, Map<string, MenuItemView>>();
-    for (const { branchId, items } of perBranch) {
-      const itemMap = new Map<string, MenuItemView>();
-      for (const item of items) itemMap.set(item.id, item);
-      out.set(branchId, itemMap);
+    for (const b of branches) out.set(b.id, new Map());
+    if (branches.length === 0) return out;
+    const branchIds = branches.map((b) => b.id);
+    const placeholders = branchIds.map(() => '?').join(', ');
+    const [rows, choiceOverrides] = await Promise.all([
+      this.db.queryAll<Record<string, unknown>>(
+        `SELECT m.*,
+                o.branch_id AS ov_branch_id,
+                o.is_available AS ov_is_available,
+                o.override_price_piasters AS ov_price,
+                o.pending_price_piasters AS ov_pending_price,
+                o.price_status AS ov_price_status
+         FROM menu_items m
+         LEFT JOIN branch_item_overrides o
+           ON o.item_id = m.id AND o.branch_id IN (${placeholders})
+         WHERE m.is_active = 1
+         ORDER BY m.sort_order ASC, m.for_you DESC, m.id ASC`,
+        branchIds,
+      ),
+      this.db.queryAll<{
+        branch_id: string;
+        item_id: string;
+        choice_id: string;
+        is_available: number;
+      }>(
+        `SELECT branch_id, item_id, choice_id, is_available
+         FROM branch_choice_overrides
+         WHERE branch_id IN (${placeholders}) AND is_available = 0`,
+        branchIds,
+      ),
+    ]);
+
+    const disabledByBranchItem = new Map<string, Set<string>>();
+    for (const ov of choiceOverrides) {
+      const key = `${ov.branch_id}::${ov.item_id}`;
+      let set = disabledByBranchItem.get(key);
+      if (!set) {
+        set = new Set<string>();
+        disabledByBranchItem.set(key, set);
+      }
+      set.add(ov.choice_id);
+    }
+
+    // One row per (item, branch override) plus one null-override row when an
+    // item has no overrides at all; expand to every eligible branch.
+    const overridesByItemBranch = new Map<string, Record<string, unknown>>();
+    const itemRows = new Map<string, Record<string, unknown>>();
+    for (const row of rows) {
+      itemRows.set(String(row.id), row);
+      if (row.ov_branch_id) {
+        overridesByItemBranch.set(`${row.ov_branch_id}::${row.id}`, row);
+      }
+    }
+    for (const branch of branches) {
+      const itemMap = out.get(branch.id)!;
+      for (const row of itemRows.values()) {
+        const branchOnly = row.branch_only_id ? String(row.branch_only_id) : null;
+        if (branchOnly && branchOnly !== branch.id) continue;
+        const override = overridesByItemBranch.get(`${branch.id}::${row.id}`);
+        const effectiveRow = override
+          ? row
+          : {
+              ...row,
+              ov_is_available: null,
+              ov_price: null,
+              ov_pending_price: null,
+              ov_price_status: null,
+            };
+        const view = this.mapMenuItemRow(
+          override ?? effectiveRow,
+          disabledByBranchItem.get(`${branch.id}::${row.id}`) ?? new Set<string>(),
+        );
+        itemMap.set(view.id, view);
+      }
     }
     return out;
   }

@@ -1,6 +1,14 @@
 import type { IDatabaseAdapter } from '../contracts/database.ts';
 import { OrderPricingCalculator } from '../domain/pricing.ts';
 import { buildThermalReceipt, type ThermalReceiptPayload } from '../domain/receipt_builder.ts';
+import {
+  haversineDistanceMeters,
+  normalizePinSource,
+  optionalAccuracyMeters,
+  optionalValidPin,
+  requireValidPin,
+  type DeliveryPinSource,
+} from '../domain/geo.ts';
 import { BranchRoutingService, haversineDistanceKm } from '../domain/routing.ts';
 import {
   OrderStateMachine,
@@ -12,6 +20,11 @@ import { constantTimeEqual, generateNumericCode } from '../security/crypto.ts';
 import { PushEventService } from '../services/push_event_service.ts';
 import { CatalogRepository } from './catalog_repository.ts';
 
+export const DEFAULT_DELIVERY_GEOFENCE_RADIUS_METERS = 200;
+/** GPS accuracy credited against distance is capped so a very poor/spoofed
+ * fix cannot erase a large real distance. */
+export const MAX_GPS_ACCURACY_CREDIT_METERS = 100;
+
 export class OrderRepository {
   private readonly db: IDatabaseAdapter;
   private readonly catalog: CatalogRepository;
@@ -19,14 +32,25 @@ export class OrderRepository {
   private readonly routing: BranchRoutingService;
   private readonly pricing: OrderPricingCalculator;
   private readonly stateMachine: OrderStateMachine;
+  readonly deliveryGeofenceRadiusMeters: number;
 
-  constructor(db: IDatabaseAdapter, catalog: CatalogRepository, pushEvents?: PushEventService) {
+  constructor(
+    db: IDatabaseAdapter,
+    catalog: CatalogRepository,
+    pushEvents?: PushEventService,
+    options: { readonly deliveryGeofenceRadiusMeters?: number } = {},
+  ) {
     this.db = db;
     this.catalog = catalog;
     this.pushEvents = pushEvents ?? new PushEventService(db);
     this.routing = new BranchRoutingService();
     this.pricing = new OrderPricingCalculator();
     this.stateMachine = new OrderStateMachine();
+    const radius = options.deliveryGeofenceRadiusMeters;
+    this.deliveryGeofenceRadiusMeters =
+      typeof radius === 'number' && Number.isFinite(radius) && radius >= 25 && radius <= 2000
+        ? radius
+        : DEFAULT_DELIVERY_GEOFENCE_RADIUS_METERS;
   }
 
   /** One query for the items of many orders (kills the old N+1 pattern). */
@@ -54,6 +78,9 @@ export class OrderRepository {
     readonly idempotencyKey: string;
     readonly lat?: number | null;
     readonly lng?: number | null;
+    /** 'manual' = customer dragged the pin; accepted exactly as sent. */
+    readonly pinSource?: DeliveryPinSource;
+    readonly accuracyMeters?: number | null;
     readonly label: string;
     readonly area: string;
     readonly street: string;
@@ -90,14 +117,22 @@ export class OrderRepository {
 
     const nowMs = params.nowMs ?? Date.now();
 
+    // Delivery pin snapshot: exact customer pin (GPS or manual). A manual
+    // pin away from device GPS is accepted as-is; invalid/half pins are
+    // rejected instead of silently stored. Immutable after creation except
+    // through the audited location-edit flow.
+    const pin = optionalValidPin(params.lat, params.lng, 'موقع التوصيل');
+    const pinSource = normalizePinSource(params.pinSource);
+    const pinAccuracy = optionalAccuracyMeters(params.accuracyMeters);
+
     // 2. Deterministic server-side branch routing
     const branches = await this.catalog.listBranches();
     const menusByBranch = await this.catalog.getMenusByBranchMap(branches);
     const decision = this.routing.resolve({
       branches,
       menusByBranchId: menusByBranch,
-      lat: params.lat,
-      lng: params.lng,
+      lat: pin?.lat ?? null,
+      lng: pin?.lng ?? null,
       area,
       street,
       manualBranchId: params.manualBranchId,
@@ -134,7 +169,7 @@ export class OrderRepository {
     const orderId = `ord_${crypto.randomUUID()}`;
     const shortSeq = String(nowMs % 100000).padStart(5, '0');
     const randSuffix = generateNumericCode(2);
-    const orderNumber = `QD-${shortSeq}${randSuffix}`;
+    let orderNumber = `QD-${shortSeq}${randSuffix}`;
     const deliveryPin = generateNumericCode(4);
     const acceptDeadlineAt = nowMs + params.slaAcceptSeconds * 1000;
 
@@ -144,10 +179,11 @@ export class OrderRepository {
                 id, order_number, customer_id, customer_name, customer_phone,
                 idempotency_key, branch_id, routed_automatically, routing_reason,
                 distance_km, eta_minutes, delivery_label, delivery_street, delivery_area,
-                delivery_landmark, delivery_lat, delivery_lng, status, subtotal_piasters,
+                delivery_landmark, delivery_lat, delivery_lng, delivery_pin_source,
+                delivery_accuracy_meters, status, subtotal_piasters,
                 discount_piasters, delivery_fee_piasters, total_piasters, voucher_code,
                 payment_method, customer_note, delivery_pin, accept_deadline_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_acceptance', ?, ?, ?, ?, ?, 'cod', ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_acceptance', ?, ?, ?, ?, ?, 'cod', ?, ?, ?, ?, ?)`,
         params: [
           orderId,
           orderNumber,
@@ -164,8 +200,10 @@ export class OrderRepository {
           street,
           area,
           landmark,
-          params.lat ?? null,
-          params.lng ?? null,
+          pin?.lat ?? null,
+          pin?.lng ?? null,
+          pinSource,
+          pinAccuracy,
           breakdown.subtotalPiasters,
           breakdown.discountPiasters,
           breakdown.deliveryFeePiasters,
@@ -244,18 +282,34 @@ export class OrderRepository {
       ],
     });
 
-    try {
-      await this.db.batch(statements);
-    } catch (err) {
-      const raceExisting = await this.db.queryFirst<Record<string, unknown>>(
-        'SELECT * FROM orders WHERE customer_id = ? AND idempotency_key = ?',
-        [params.customer.id, idemKey],
-      );
-      if (raceExisting) {
-        const full = await this.getOrderDetail(String(raceExisting.id), params.customer);
-        return { order: full, deduplicated: true };
+    // Batch insert with order-number collision retry: QD-<5 seq><2 random>
+    // can collide under burst creation; regenerate instead of failing.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.db.batch(statements);
+        break;
+      } catch (err) {
+        const raceExisting = await this.db.queryFirst<Record<string, unknown>>(
+          'SELECT * FROM orders WHERE customer_id = ? AND idempotency_key = ?',
+          [params.customer.id, idemKey],
+        );
+        if (raceExisting) {
+          const full = await this.getOrderDetail(String(raceExisting.id), params.customer);
+          return { order: full, deduplicated: true };
+        }
+        const message = err instanceof Error ? err.message : '';
+        if (attempt < 3 && message.includes('order_number')) {
+          orderNumber = `QD-${shortSeq}${generateNumericCode(2)}`;
+          statements[0].params[1] = orderNumber;
+          for (const stmt of statements) {
+            if (stmt.sql.includes('customer_notifications')) {
+              stmt.params[3] = `تم استلام طلبك ${orderNumber}`;
+            }
+          }
+          continue;
+        }
+        throw err;
       }
-      throw err;
     }
 
     await this.pushEvents.emit({
@@ -267,6 +321,11 @@ export class OrderRepository {
       titleAr: `طلب جديد ${orderNumber}`,
       bodyAr: `طلب جديد على «${selectedBranch.nameAr}» بقيمة ${Math.floor(breakdown.totalPiasters / 100)} ج.م بانتظار القبول`,
       soundKey: 'urgent_order',
+      data: {
+        orderStatus: 'pending_acceptance',
+        acceptDeadlineAt,
+        slaAcceptSeconds: params.slaAcceptSeconds,
+      },
       nowMs,
     });
 
@@ -320,10 +379,41 @@ export class OrderRepository {
       });
     }
 
+    // Pending outside-zone location change summary for customer/branch/owner
+    // (courier keeps navigating to the current snapshot until applied).
+    let pendingLocationChange: Record<string, unknown> | null = null;
+    if (viewer.role !== 'courier') {
+      const pending = await this.db.queryFirst<Record<string, unknown>>(
+        `SELECT id, status, new_lat, new_lng, new_street, new_area,
+                new_distance_km, extra_fee_piasters, new_total_piasters, expires_at
+         FROM order_location_changes
+         WHERE order_id = ? AND status = 'pending_branch_approval' AND expires_at > ?
+         ORDER BY created_at DESC LIMIT 1`,
+        [orderId, nowMs],
+      );
+      if (pending) {
+        pendingLocationChange = {
+          changeId: String(pending.id),
+          status: String(pending.status),
+          newLocation: {
+            lat: Number(pending.new_lat),
+            lng: Number(pending.new_lng),
+            street: String(pending.new_street ?? ''),
+            area: String(pending.new_area ?? ''),
+          },
+          newDistanceKm: Number(pending.new_distance_km),
+          extraFeePiasters: Number(pending.extra_fee_piasters),
+          newTotalPiasters: Number(pending.new_total_piasters),
+          expiresAt: Number(pending.expires_at),
+        };
+      }
+    }
+
     return {
       ...sanitized,
       items,
       auditLogs: audits,
+      pendingLocationChange,
       ...(receipt ? { receipt } : {}),
     };
   }
@@ -504,10 +594,109 @@ export class OrderRepository {
       titleAr: `تم إلغاء الطلب ${raw.order_number}`,
       bodyAr: `ألغى العميل الطلب ${raw.order_number} قبل قبول الفرع وتمت إزالته من قائمة الانتظار.`,
       soundKey: 'alert_warning',
+      data: { orderStatus: 'cancelled' },
       nowMs,
     });
 
     return this.getOrderDetail(params.orderId, params.customer, nowMs);
+  }
+
+  /**
+   * Branch rejection inside the approval window (pending_acceptance only).
+   * Status becomes 'cancelled' with cancelled_by_role = branch role; the
+   * realtime event is order_rejected so every ringing device stops at once.
+   * Voucher is restored exactly like a customer cancel.
+   */
+  async rejectOrderByBranch(params: {
+    readonly orderId: string;
+    readonly actor: UserRecord;
+    readonly reason: string;
+    readonly nowMs?: number;
+  }): Promise<Record<string, unknown>> {
+    if (params.actor.role !== 'owner' && params.actor.role !== 'branch_staff') {
+      throw new OrderTransitionError('رفض الطلب متاح لمدير الفرع أو المالك فقط', 403);
+    }
+    const reason = params.reason.trim().slice(0, 300);
+    if (reason.length < 3) {
+      throw new OrderTransitionError('سبب رفض الطلب مطلوب ليصل للعميل', 400, 'ORDER_REJECT_REASON_REQUIRED');
+    }
+    const nowMs = params.nowMs ?? Date.now();
+    const raw = await this.db.queryFirst<Record<string, unknown>>(
+      'SELECT o.*, b.name_ar AS branch_name_ar FROM orders o JOIN branches b ON b.id = o.branch_id WHERE o.id = ?',
+      [params.orderId],
+    );
+    if (!raw) throw new OrderTransitionError('الطلب غير موجود', 404);
+    if (
+      params.actor.role === 'branch_staff' &&
+      params.actor.branchId !== String(raw.branch_id)
+    ) {
+      throw new OrderTransitionError('لا يمكنك رفض طلب موجه لفرع آخر', 403);
+    }
+    const updateRes = await this.db.execute(
+      `UPDATE orders
+       SET status = 'cancelled', cancelled_at = ?, cancelled_by_role = ?,
+           cancel_reason = ?, updated_at = ?
+       WHERE id = ? AND status = 'pending_acceptance'`,
+      [nowMs, params.actor.role, reason, nowMs, params.orderId],
+    );
+    if (updateRes.changes === 0) {
+      throw new OrderTransitionError(
+        'تعذر رفض الطلب — تم قبوله أو إلغاؤه مسبقًا',
+        409,
+        'ORDER_NOT_PENDING',
+      );
+    }
+    const stmts: Array<{ sql: string; params: Array<string | number | null> }> = [
+      {
+        sql: `INSERT INTO order_audit_logs (
+                id, order_id, actor_id, actor_role, action, from_status, to_status,
+                from_branch_id, to_branch_id, reason, meta_json, created_at
+              ) VALUES (?, ?, ?, ?, 'branch_rejected', 'pending_acceptance', 'cancelled', ?, ?, ?, ?, ?)`,
+        params: [
+          `aud_${crypto.randomUUID()}`,
+          params.orderId,
+          params.actor.id,
+          params.actor.role,
+          String(raw.branch_id),
+          String(raw.branch_id),
+          reason,
+          JSON.stringify({ voucherRestored: Boolean(raw.voucher_code) }),
+          nowMs,
+        ],
+      },
+      {
+        sql: `INSERT INTO customer_notifications (id, user_id, order_id, title_ar, body_ar, is_read, created_at)
+              VALUES (?, ?, ?, ?, ?, 0, ?)`,
+        params: [
+          `ntf_${crypto.randomUUID()}`,
+          String(raw.customer_id),
+          params.orderId,
+          `تعذر تنفيذ طلبك ${raw.order_number}`,
+          `اعتذر «${raw.branch_name_ar}» عن تنفيذ الطلب (${reason}).${raw.voucher_code ? ` تم استرجاع الكوبون ${raw.voucher_code} لحسابك.` : ''}`,
+          nowMs,
+        ],
+      },
+    ];
+    if (raw.voucher_code) {
+      stmts.push({
+        sql: 'DELETE FROM voucher_redemptions WHERE customer_id = ? AND order_id = ?',
+        params: [String(raw.customer_id), params.orderId],
+      });
+    }
+    await this.db.batch(stmts);
+    await this.pushEvents.emit({
+      eventType: 'order_rejected',
+      orderId: params.orderId,
+      branchId: String(raw.branch_id),
+      customerId: String(raw.customer_id),
+      targetRoles: ['branch_staff', 'owner', 'customer'],
+      titleAr: `تم رفض الطلب ${raw.order_number}`,
+      bodyAr: `رفض الفرع الطلب (${reason})`,
+      soundKey: 'alert_warning',
+      data: { orderStatus: 'cancelled', rejectedByRole: params.actor.role },
+      nowMs,
+    });
+    return this.getOrderDetail(params.orderId, params.actor, nowMs);
   }
 
   async acceptOrder(params: {
@@ -596,6 +785,7 @@ export class OrderRepository {
       titleAr: `جارٍ تحضير طلبك ${raw.order_number}`,
       bodyAr: `قبل «${raw.branch_name_ar}» طلبك وبدأ التحضير`,
       soundKey: 'order_update',
+      data: { orderStatus: 'preparing' },
       nowMs,
     });
 
@@ -690,6 +880,7 @@ export class OrderRepository {
       titleAr: `طلب جاهز للاستلام ${raw.order_number}`,
       bodyAr: `طلب جاهز في «${raw.branch_name_ar}» بانتظار استلام المندوب`,
       soundKey: 'ready_pickup',
+      data: { orderStatus: 'ready' },
       nowMs,
     });
 
@@ -762,6 +953,7 @@ export class OrderRepository {
            eta_minutes = ?,
            routing_reason = ?,
            accept_deadline_at = ?,
+           accept_expired_notified_at = NULL,
            updated_at = ?
        WHERE id = ? AND status IN ('pending_acceptance', 'preparing')`,
       [
@@ -820,6 +1012,31 @@ export class OrderRepository {
       titleAr: `طلب محوّل ${raw.order_number}`,
       bodyAr: `تم تحويل الطلب إلى «${targetBranch.nameAr}» — الزمن الجديد ${newEtaMinutes} دقيقة`,
       soundKey: 'urgent_order',
+      data: {
+        orderStatus: 'pending_acceptance',
+        acceptDeadlineAt: newDeadline,
+        fromBranchId: String(raw.branch_id),
+        toBranchId: targetBranch.id,
+      },
+      nowMs,
+    });
+    // The old branch's devices must stop ringing immediately: they cannot
+    // see the target-branch event (branch-scoped visibility), so they get
+    // their own transferred-away event.
+    await this.pushEvents.emit({
+      eventType: 'order_transferred_away',
+      orderId: params.orderId,
+      branchId: String(raw.branch_id),
+      customerId: String(raw.customer_id),
+      targetRoles: ['branch_staff', 'owner'],
+      titleAr: `تم تحويل الطلب ${raw.order_number} لفرع آخر`,
+      bodyAr: `لم يعد هذا الطلب على فرعك — تم تحويله إلى «${targetBranch.nameAr}»`,
+      soundKey: 'order_update',
+      data: {
+        orderStatus: 'pending_acceptance',
+        fromBranchId: String(raw.branch_id),
+        toBranchId: targetBranch.id,
+      },
       nowMs,
     });
 
@@ -854,13 +1071,70 @@ export class OrderRepository {
     const autoTransferredIds: string[] = [];
 
     for (const row of pendingRows) {
+      // Approval window (default 600s) expired: emit once per branch
+      // assignment so every ringing device stops immediately. The order
+      // stays pending during the auto-transfer grace period and may still
+      // be accepted/rejected/cancelled until it is transferred.
+      if (row.accept_expired_notified_at === null || row.accept_expired_notified_at === undefined) {
+        const marked = await this.db.execute(
+          `UPDATE orders SET accept_expired_notified_at = ?
+           WHERE id = ? AND status = 'pending_acceptance'
+             AND accept_expired_notified_at IS NULL`,
+          [nowMs, String(row.id)],
+        );
+        if (marked.changes > 0) {
+          await this.db.execute(
+            `INSERT INTO order_audit_logs (
+               id, order_id, actor_id, actor_role, action, from_status, to_status,
+               from_branch_id, to_branch_id, reason, meta_json, created_at
+             ) VALUES (?, ?, NULL, 'owner', 'order_acceptance_expired', 'pending_acceptance', 'pending_acceptance', ?, ?, ?, ?, ?)`,
+            [
+              `aud_${crypto.randomUUID()}`,
+              String(row.id),
+              String(row.branch_id),
+              String(row.branch_id),
+              'انتهت مهلة قبول الطلب (10 دقائق) دون قرار من الفرع',
+              JSON.stringify({ acceptDeadlineAt: Number(row.accept_deadline_at) }),
+              nowMs,
+            ],
+          );
+          await this.pushEvents.emit({
+            eventType: 'order_acceptance_expired',
+            orderId: String(row.id),
+            branchId: String(row.branch_id),
+            customerId: String(row.customer_id),
+            targetRoles: ['branch_staff', 'owner', 'customer'],
+            titleAr: `انتهت مهلة قبول الطلب ${row.order_number}`,
+            bodyAr: 'مرت 10 دقائق دون قبول الفرع للطلب — توقف التنبيه وجارٍ التصعيد',
+            soundKey: 'alert_warning',
+            data: {
+              orderStatus: 'pending_acceptance',
+              acceptDeadlineAt: Number(row.accept_deadline_at),
+              expired: true,
+            },
+            nowMs,
+          });
+        }
+      }
       const overdueDuration = nowMs - Number(row.accept_deadline_at);
+      // Auto-transfer grace runs AFTER the approval deadline, so transfer
+      // can never fire inside the 10-minute approval window.
       if (overdueDuration >= params.autoTransferAfterMs) {
         const alternate = branches.find(
           (b) =>
             b.id !== String(row.branch_id) &&
             b.isOpen &&
-            b.activeOrdersCount < b.maxActiveOrders,
+            b.activeOrdersCount < b.maxActiveOrders &&
+            // Never auto-transfer outside the alternate branch's delivery
+            // radius when the customer pin is known.
+            (row.delivery_lat === null ||
+              row.delivery_lng === null ||
+              haversineDistanceKm(
+                Number(row.delivery_lat),
+                Number(row.delivery_lng),
+                b.lat,
+                b.lng,
+              ) <= b.deliveryRadiusKm),
         );
         if (alternate) {
           const systemOwner: UserRecord = {
@@ -1041,26 +1315,45 @@ export class OrderRepository {
       },
     ]);
 
+    // Claimed/pickup: courierId stays null + 'courier' targeted so EVERY
+    // online courier receives it and stops ringing for this ready order;
+    // the claiming courier is identified in data.claimedByCourierId only.
     await this.pushEvents.emit({
       eventType: 'order_picked_up',
       orderId: params.orderId,
       branchId: String(raw.branch_id),
       customerId: String(raw.customer_id),
-      courierId: params.courier.id,
-      targetRoles: ['customer', 'branch_staff', 'owner'],
+      courierId: null,
+      targetRoles: ['customer', 'branch_staff', 'owner', 'courier'],
       titleAr: `طلبك ${raw.order_number} خرج للتوصيل`,
       bodyAr: `المندوب ${params.courier.name} في الطريق إليك الآن`,
       soundKey: 'order_update',
+      data: { orderStatus: 'out_for_delivery', claimedByCourierId: params.courier.id },
       nowMs,
     });
 
     return this.getOrderDetail(params.orderId, params.courier, nowMs);
   }
 
+  /**
+   * Geofenced delivery completion. Order of checks: assigned courier ->
+   * status -> customer PIN -> courier GPS distance to the customer pin.
+   * Effective distance = max(0, distance - min(accuracy, 100m credit cap));
+   * completion is rejected when it exceeds the configured radius
+   * (DELIVERY_GEOFENCE_RADIUS_METERS, default 200m). Courier raw
+   * coordinates are used for validation only and never stored/exposed;
+   * distance + accuracy are audited. Orders without a customer pin
+   * (address-only/legacy) complete with geofence skipped + audited.
+   * A courier can never self-override: see overrideDeliverOrder (branch
+   * manager/owner, mandatory reason).
+   */
   async courierDeliverOrder(params: {
     readonly orderId: string;
     readonly courier: UserRecord;
     readonly confirmationPin: string;
+    readonly lat?: number | null;
+    readonly lng?: number | null;
+    readonly accuracyMeters?: number | null;
     readonly nowMs?: number;
   }): Promise<Record<string, unknown>> {
     const nowMs = params.nowMs ?? Date.now();
@@ -1089,16 +1382,235 @@ export class OrderRepository {
       throw new OrderTransitionError(
         'كود تأكيد الاستلام (4 أرقام) غير صحيح — اطلب الكود الصحيح من العميل',
         400,
+        'DELIVERY_PIN_INVALID',
       );
     }
 
+    const customerPin =
+      raw.delivery_lat !== null && raw.delivery_lat !== undefined &&
+      raw.delivery_lng !== null && raw.delivery_lng !== undefined
+        ? { lat: Number(raw.delivery_lat), lng: Number(raw.delivery_lng) }
+        : null;
+
+    let distanceMeters: number | null = null;
+    let effectiveDistanceMeters: number | null = null;
+    let accuracyMeters: number | null = null;
+    if (customerPin) {
+      let courierPin;
+      try {
+        courierPin = requireValidPin(params.lat, params.lng, 'موقع المندوب');
+      } catch {
+        throw new OrderTransitionError(
+          'يجب تفعيل الموقع وإرسال إحداثياتك الحالية لتأكيد التسليم عند نقطة العميل',
+          400,
+          'GEOFENCE_LOCATION_REQUIRED',
+          { radiusMeters: this.deliveryGeofenceRadiusMeters },
+        );
+      }
+      accuracyMeters = optionalAccuracyMeters(params.accuracyMeters);
+      distanceMeters = haversineDistanceMeters(
+        courierPin.lat,
+        courierPin.lng,
+        customerPin.lat,
+        customerPin.lng,
+      );
+      const creditedAccuracy = Math.min(accuracyMeters ?? 0, MAX_GPS_ACCURACY_CREDIT_METERS);
+      effectiveDistanceMeters = Math.max(0, distanceMeters - creditedAccuracy);
+      if (effectiveDistanceMeters > this.deliveryGeofenceRadiusMeters) {
+        await this.db.execute(
+          `INSERT INTO order_audit_logs (
+             id, order_id, actor_id, actor_role, action, from_status, to_status,
+             from_branch_id, to_branch_id, reason, meta_json, created_at
+           ) VALUES (?, ?, ?, 'courier', 'delivery_geofence_rejected', 'out_for_delivery', 'out_for_delivery', ?, ?, ?, ?, ?)`,
+          [
+            `aud_${crypto.randomUUID()}`,
+            params.orderId,
+            params.courier.id,
+            String(raw.branch_id),
+            String(raw.branch_id),
+            'رفض تأكيد التسليم: المندوب خارج نطاق نقطة العميل',
+            JSON.stringify({
+              distanceMeters: Math.round(distanceMeters),
+              effectiveDistanceMeters: Math.round(effectiveDistanceMeters),
+              accuracyMeters,
+              radiusMeters: this.deliveryGeofenceRadiusMeters,
+            }),
+            nowMs,
+          ],
+        );
+        throw new OrderTransitionError(
+          `أنت بعيد عن نقطة تسليم العميل بحوالي ${Math.round(effectiveDistanceMeters)} متر (المسموح ${this.deliveryGeofenceRadiusMeters} متر) — اقترب من نقطة العميل وحاول مرة أخرى، أو تواصل مع الفرع`,
+          422,
+          'GEOFENCE_OUTSIDE_RADIUS',
+          {
+            distanceMeters: Math.round(distanceMeters),
+            effectiveDistanceMeters: Math.round(effectiveDistanceMeters),
+            accuracyMeters,
+            radiusMeters: this.deliveryGeofenceRadiusMeters,
+          },
+        );
+      }
+    }
+
+    return this.finishDelivery({
+      raw,
+      actorId: params.courier.id,
+      actorRole: 'courier',
+      viewer: params.courier,
+      nowMs,
+      auditAction: 'order_delivered_pin_verified',
+      auditReason: customerPin
+        ? 'تم التسليم للعميل بكود تأكيد صحيح داخل نطاق نقطة العميل وتحصيل النقدية'
+        : 'تم التسليم للعميل بكود تأكيد صحيح (لا توجد نقطة موقع للعميل) وتحصيل النقدية',
+      auditMeta: {
+        collectedCashPiasters: Number(raw.total_piasters),
+        geofence: customerPin ? 'passed' : 'skipped_no_customer_pin',
+        distanceMeters: distanceMeters === null ? null : Math.round(distanceMeters),
+        effectiveDistanceMeters:
+          effectiveDistanceMeters === null ? null : Math.round(effectiveDistanceMeters),
+        accuracyMeters,
+        radiusMeters: this.deliveryGeofenceRadiusMeters,
+      },
+      distanceMeters,
+      accuracyMeters,
+    });
+  }
+
+  /**
+   * Branch-manager/owner geofence override: completes delivery when the
+   * courier is at the customer but GPS/geofence blocks completion.
+   * Mandatory reason, customer PIN still required, fully audited.
+   * Couriers cannot call this (route is owner/branch_staff only and the
+   * repository re-checks the role + branch isolation).
+   */
+  async overrideDeliverOrder(params: {
+    readonly orderId: string;
+    readonly actor: UserRecord;
+    readonly confirmationPin: string;
+    readonly reason: string;
+    readonly lat?: number | null;
+    readonly lng?: number | null;
+    readonly accuracyMeters?: number | null;
+    readonly nowMs?: number;
+  }): Promise<Record<string, unknown>> {
+    const nowMs = params.nowMs ?? Date.now();
+    if (params.actor.role !== 'owner' && params.actor.role !== 'branch_staff') {
+      throw new OrderTransitionError(
+        'تجاوز نطاق التسليم متاح لمدير الفرع أو المالك فقط — لا يمكن للمندوب تجاوزه بنفسه',
+        403,
+        'GEOFENCE_OVERRIDE_FORBIDDEN',
+      );
+    }
+    const reason = params.reason.trim().slice(0, 300);
+    if (reason.length < 3) {
+      throw new OrderTransitionError(
+        'سبب تجاوز نطاق التسليم مطلوب ويُسجل في سجل التدقيق',
+        400,
+        'GEOFENCE_OVERRIDE_REASON_REQUIRED',
+      );
+    }
+    const pin = params.confirmationPin.trim();
+    if (!/^\d{4}$/.test(pin)) {
+      throw new OrderTransitionError('كود التأكيد يجب أن يتكون من 4 أرقام صحيحة', 400);
+    }
+    const raw = await this.db.queryFirst<Record<string, unknown>>(
+      'SELECT * FROM orders WHERE id = ?',
+      [params.orderId],
+    );
+    if (!raw) throw new OrderTransitionError('الطلب غير موجود', 404);
+    if (
+      params.actor.role === 'branch_staff' &&
+      params.actor.branchId !== String(raw.branch_id)
+    ) {
+      throw new OrderTransitionError('لا يمكنك تجاوز تسليم طلب خاص بفرع آخر', 403);
+    }
+    if (String(raw.status) !== 'out_for_delivery') {
+      throw new OrderTransitionError('تجاوز التسليم متاح فقط لطلب خرج للتوصيل', 409);
+    }
+    const pinValid = await constantTimeEqual(pin, String(raw.delivery_pin));
+    if (!pinValid) {
+      throw new OrderTransitionError(
+        'كود تأكيد الاستلام (4 أرقام) غير صحيح',
+        400,
+        'DELIVERY_PIN_INVALID',
+      );
+    }
+    // Optional courier GPS for audit distance only.
+    let distanceMeters: number | null = null;
+    const accuracyMeters = optionalAccuracyMeters(params.accuracyMeters);
+    if (
+      params.lat !== undefined && params.lat !== null &&
+      params.lng !== undefined && params.lng !== null &&
+      raw.delivery_lat !== null && raw.delivery_lng !== null
+    ) {
+      const courierPin = requireValidPin(params.lat, params.lng, 'موقع المندوب');
+      distanceMeters = haversineDistanceMeters(
+        courierPin.lat,
+        courierPin.lng,
+        Number(raw.delivery_lat),
+        Number(raw.delivery_lng),
+      );
+    }
+    return this.finishDelivery({
+      raw,
+      actorId: params.actor.id,
+      actorRole: params.actor.role,
+      viewer: params.actor,
+      nowMs,
+      auditAction: 'order_delivered_geofence_override',
+      auditReason: `تجاوز نطاق التسليم بواسطة ${params.actor.name}: ${reason}`,
+      auditMeta: {
+        collectedCashPiasters: Number(raw.total_piasters),
+        geofence: 'override',
+        overrideReason: reason,
+        distanceMeters: distanceMeters === null ? null : Math.round(distanceMeters),
+        accuracyMeters,
+        radiusMeters: this.deliveryGeofenceRadiusMeters,
+      },
+      distanceMeters,
+      accuracyMeters,
+      overrideBy: params.actor.id,
+      overrideReason: reason,
+    });
+  }
+
+  private async finishDelivery(params: {
+    readonly raw: Record<string, unknown>;
+    readonly actorId: string;
+    readonly actorRole: string;
+    readonly viewer: UserRecord;
+    readonly nowMs: number;
+    readonly auditAction: string;
+    readonly auditReason: string;
+    readonly auditMeta: Record<string, unknown>;
+    readonly distanceMeters: number | null;
+    readonly accuracyMeters: number | null;
+    readonly overrideBy?: string;
+    readonly overrideReason?: string;
+  }): Promise<Record<string, unknown>> {
+    const raw = params.raw;
+    const nowMs = params.nowMs;
     const updateRes = await this.db.execute(
       `UPDATE orders
        SET status = 'delivered',
            delivered_at = ?,
+           delivered_distance_meters = ?,
+           delivered_accuracy_meters = ?,
+           geofence_override_by = ?,
+           geofence_override_reason = ?,
+           geofence_override_at = ?,
            updated_at = ?
-       WHERE id = ? AND courier_id = ? AND status = 'out_for_delivery'`,
-      [nowMs, nowMs, params.orderId, params.courier.id],
+       WHERE id = ? AND status = 'out_for_delivery'`,
+      [
+        nowMs,
+        params.distanceMeters === null ? null : Math.round(params.distanceMeters),
+        params.accuracyMeters,
+        params.overrideBy ?? null,
+        params.overrideReason ?? null,
+        params.overrideBy ? nowMs : null,
+        nowMs,
+        String(raw.id),
+      ],
     );
     if (updateRes.changes === 0) {
       throw new OrderTransitionError('تعذر تأكيد تسليم الطلب', 409);
@@ -1109,15 +1621,17 @@ export class OrderRepository {
         sql: `INSERT INTO order_audit_logs (
                 id, order_id, actor_id, actor_role, action, from_status, to_status,
                 from_branch_id, to_branch_id, reason, meta_json, created_at
-              ) VALUES (?, ?, ?, 'courier', 'order_delivered_pin_verified', 'out_for_delivery', 'delivered', ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, 'out_for_delivery', 'delivered', ?, ?, ?, ?, ?)`,
         params: [
           `aud_${crypto.randomUUID()}`,
-          params.orderId,
-          params.courier.id,
+          String(raw.id),
+          params.actorId,
+          params.actorRole,
+          params.auditAction,
           String(raw.branch_id),
           String(raw.branch_id),
-          'تم التسليم للعميل بكود تأكيد صحيح وتحصيل النقدية',
-          JSON.stringify({ collectedCashPiasters: Number(raw.total_piasters) }),
+          params.auditReason,
+          JSON.stringify(params.auditMeta),
           nowMs,
         ],
       },
@@ -1127,7 +1641,7 @@ export class OrderRepository {
         params: [
           `ntf_${crypto.randomUUID()}`,
           String(raw.customer_id),
-          params.orderId,
+          String(raw.id),
           `تم تسليم طلبك ${raw.order_number} بنجاح`,
           'بالهنا والشفا! شكرًا لطلبك من قدورة.',
           nowMs,
@@ -1137,18 +1651,19 @@ export class OrderRepository {
 
     await this.pushEvents.emit({
       eventType: 'order_delivered',
-      orderId: params.orderId,
+      orderId: String(raw.id),
       branchId: String(raw.branch_id),
       customerId: String(raw.customer_id),
-      courierId: params.courier.id,
-      targetRoles: ['customer', 'branch_staff', 'owner'],
+      courierId: raw.courier_id ? String(raw.courier_id) : null,
+      targetRoles: ['customer', 'branch_staff', 'owner', 'courier'],
       titleAr: `تم تسليم الطلب ${raw.order_number}`,
       bodyAr: 'تم تأكيد التسليم بالكود وتحصيل المبلغ نقدًا',
       soundKey: 'order_update',
+      data: { orderStatus: 'delivered' },
       nowMs,
     });
 
-    return this.getOrderDetail(params.orderId, params.courier, nowMs);
+    return this.getOrderDetail(String(raw.id), params.viewer, nowMs);
   }
 
   /**
@@ -1245,6 +1760,7 @@ export class OrderRepository {
       titleAr: `فشل توصيل ${raw.order_number} — راجع للفرع`,
       bodyAr: `المندوب ${params.courier.name} في طريقه لإرجاع الطلب للفرع (السبب: ${cleanReason})`,
       soundKey: 'alert_warning',
+      data: { orderStatus: 'returning_to_branch' },
       nowMs,
     });
 
@@ -1334,6 +1850,7 @@ export class OrderRepository {
       titleAr: `تم تأكيد استلام المرتجع ${raw.order_number}`,
       bodyAr: `أكد «${raw.branch_name_ar}» استلام المرتجع وأصبح المندوب متاحًا للطلبات الجديدة`,
       soundKey: 'order_update',
+      data: { orderStatus: 'returned_to_branch' },
       nowMs,
     });
 

@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 import '../models/domain_models.dart';
+import 'courier_registration_code.dart';
+import 'location_models.dart';
 
 class ServerHealthStatus {
   final bool ok;
@@ -126,12 +128,20 @@ abstract class AuthGateway {
     List<UserRole>? expectedRoles,
   });
 
+  /// [branchId] + [courierRegistrationCode] are required by the server
+  /// when [role] is courier (the branch manager's rotating 4-digit code);
+  /// other roles omit them.
   Future<AuthSession> register({
     required String name,
     required String phone,
     required String password,
     required UserRole role,
+    String? branchId,
+    String? courierRegistrationCode,
   });
+
+  /// Public branch list for the courier registration form (no login yet).
+  Future<List<BranchModel>> listRegistrationBranches();
 
   Future<AuthSession> bootstrapFirstOwner({
     required String name,
@@ -151,6 +161,14 @@ abstract class AuthGateway {
     required String phone,
     required String code,
     String purpose = 'identity_verify',
+  });
+}
+
+/// The branch manager's current courier registration code. Owner may fetch
+/// any branch; branch staff only their own (enforced server-side too).
+abstract class CourierRegistrationCodeGateway {
+  Future<CourierRegistrationCode> fetchCourierRegistrationCode({
+    required String branchId,
   });
 }
 
@@ -226,6 +244,30 @@ abstract class CustomerCatalogAndOrderGateway {
     String? reason,
   });
 
+  /// Quote for moving an active order's delivery pin (extra COD fee,
+  /// inside/outside zone, branch approval needed?).
+  Future<OrderLocationQuote> quoteOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+  });
+
+  /// Confirm the pin move. [acceptExtraFee] must be true when the quote
+  /// has a positive fee difference. Returns the updated order (which may
+  /// carry a pending location change awaiting branch approval).
+  Future<OrderModel> confirmOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+    required bool acceptExtraFee,
+  });
+
   Future<List<OrderModel>> listMyOrders();
 
   Future<OrderModel> getOrderDetail(String orderId);
@@ -259,6 +301,21 @@ abstract class BranchOperationsGateway {
     required String orderId,
     required String targetBranchId,
     required String reason,
+  });
+
+  /// Branch manager / owner decision on a customer's pin move.
+  Future<OrderModel> decideOrderLocationChange({
+    required String orderId,
+    required bool approve,
+    String reason = '',
+  });
+
+  /// Branch manager / owner override: complete delivery despite the
+  /// courier being outside the geofence, with a mandatory reason.
+  Future<OrderModel> overrideDeliveryGeofence({
+    required String orderId,
+    required String reason,
+    required String pin,
   });
 
   Future<BranchModel> updateBranchStatus({
@@ -400,9 +457,14 @@ abstract class CourierOperationsGateway {
 
   Future<OrderModel> pickupOrder(String orderId);
 
+  /// [lat]/[lng]/[accuracyMeters] are the courier's GPS fix at completion;
+  /// the server geofence-checks them against the delivery pin.
   Future<OrderModel> deliverOrderWithPin({
     required String orderId,
     required String pin,
+    double? lat,
+    double? lng,
+    double? accuracyMeters,
   });
 
   Future<OrderModel> reportDeliveryFailed({

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:p1_shared/p1_shared.dart';
 import '../theme/restaurant_theme.dart';
 import '../view_models/restaurant_view_model.dart';
+import 'widgets/branch_location_editor_sheet.dart';
+import 'widgets/courier_code_section.dart';
 
 /// Owner Dashboard & Multi-Branch Overview (لوحة المالك والفروع) aligned with Image 02 in Qadora Purple & Gold:
 /// - All KPI numbers come 100% from the live server (`todayOrders`, `% of daily capacity`,
@@ -511,19 +513,41 @@ class OwnerAdminTab extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(height: 14),
+          CourierCodeSection(viewModel: viewModel),
+          if (branch != null) ...[
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              key: const ValueKey<String>('edit_own_branch_location_btn'),
+              onPressed: () =>
+                  showBranchLocationEditorSheet(context, viewModel, branch),
+              icon: const Icon(Icons.edit_location_alt_rounded),
+              label: const Text(
+                'تعديل اسم الفرع وموقعه على الخريطة',
+                style: TextStyle(fontWeight: FontWeight.w900),
+              ),
+            ),
+          ],
         ],
       );
     }
 
     final dash = viewModel.ownerDashboard;
     if (dash == null) {
-      return GuidedEmptyState(
-        icon: Icons.analytics_outlined,
-        titleAr: 'جارٍ تجهيز لوحة مالك قدورة',
-        subtitleAr:
-            'اضغط تحديث لتحميل مؤشرات الطلبات والفروع والمبيعات النقدية وسجل التدقيق.',
-        actionLabelAr: 'تحديث لوحة المالك',
-        onAction: () => viewModel.refreshAll(silent: false),
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 115),
+        children: [
+          CourierCodeSection(viewModel: viewModel),
+          const SizedBox(height: 14),
+          GuidedEmptyState(
+            icon: Icons.analytics_outlined,
+            titleAr: 'جارٍ تجهيز لوحة مالك قدورة',
+            subtitleAr:
+                'اضغط تحديث لتحميل مؤشرات الطلبات والفروع والمبيعات النقدية وسجل التدقيق.',
+            actionLabelAr: 'تحديث لوحة المالك',
+            onAction: () => viewModel.refreshAll(silent: false),
+          ),
+        ],
       );
     }
 
@@ -595,6 +619,8 @@ class OwnerAdminTab extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(height: 12),
+          CourierCodeSection(viewModel: viewModel),
           const SizedBox(height: 12),
 
           // 4 Real KPI Cards aligned with Image 02 (responsive grid)
@@ -856,6 +882,23 @@ class OwnerAdminTab extends StatelessWidget {
                                 valueColor: b.printerConfigured
                                     ? RestaurantBrand.emerald
                                     : RestaurantBrand.amber,
+                              ),
+                              TextButton.icon(
+                                key: ValueKey<String>(
+                                    'edit_branch_location_btn_${b.id}'),
+                                onPressed: () =>
+                                    showBranchLocationEditorSheet(
+                                        context, viewModel, b),
+                                icon: const Icon(
+                                    Icons.edit_location_alt_rounded,
+                                    size: 16),
+                                label: const Text(
+                                  'موقع الفرع',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
                               ),
                               TextButton(
                                 onPressed: () =>

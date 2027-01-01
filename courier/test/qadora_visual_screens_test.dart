@@ -46,8 +46,14 @@ class _VisualAuth implements AuthGateway {
     required String phone,
     required String password,
     required UserRole role,
+    String? branchId,
+    String? courierRegistrationCode,
   }) =>
       throw UnimplementedError();
+
+  @override
+  Future<List<BranchModel>> listRegistrationBranches() async =>
+      const <BranchModel>[];
 
   @override
   Future<AuthSession> bootstrapFirstOwner({
@@ -127,7 +133,7 @@ class _VisualCourierGateway implements CourierOperationsGateway {
   Future<OrderModel> pickupOrder(String orderId) => throw UnimplementedError();
 
   @override
-  Future<OrderModel> deliverOrderWithPin({required String orderId, required String pin}) =>
+  Future<OrderModel> deliverOrderWithPin({required String orderId, required String pin, double? lat, double? lng, double? accuracyMeters}) =>
       throw UnimplementedError();
 
   @override

@@ -77,8 +77,14 @@ class _FakeAuthGateway implements AuthGateway {
     required String phone,
     required String password,
     required UserRole role,
+    String? branchId,
+    String? courierRegistrationCode,
   }) =>
       throw UnimplementedError();
+
+  @override
+  Future<List<BranchModel>> listRegistrationBranches() async =>
+      const <BranchModel>[];
 
   @override
   Future<AuthSession> bootstrapFirstOwner({
@@ -359,6 +365,23 @@ class _FakeQadoraState implements BranchOperationsGateway, OwnerAdminGateway {
     map['eta_minutes'] = 24;
     return OrderModel.fromJson(map);
   }
+
+
+  @override
+  Future<OrderModel> decideOrderLocationChange({
+    required String orderId,
+    required bool approve,
+    String reason = '',
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<OrderModel> overrideDeliveryGeofence({
+    required String orderId,
+    required String reason,
+    required String pin,
+  }) =>
+      throw UnimplementedError();
 
   @override
   Future<BranchModel> updateBranchStatus({
@@ -665,6 +688,27 @@ class _FakeQadoraState implements BranchOperationsGateway, OwnerAdminGateway {
   }
 }
 
+class _FakeCourierCodeGateway implements CourierRegistrationCodeGateway {
+  final List<String> fetchedBranchIds = <String>[];
+  String nextCode = '0427';
+
+  @override
+  Future<CourierRegistrationCode> fetchCourierRegistrationCode({
+    required String branchId,
+  }) async {
+    fetchedBranchIds.add(branchId);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return CourierRegistrationCode(
+      branchId: branchId,
+      code: nextCode,
+      expiresAtMs: now + 120000,
+      serverTimeMs: now,
+      receivedAtLocalMs: now,
+      ttlSeconds: 120,
+    );
+  }
+}
+
 void main() {
   test('Accepting Qadora order prints 80mm receipt, and confirming returned order frees courier', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -796,6 +840,107 @@ void main() {
     expect(find.textContaining('رابط السيرفر'), findsNothing);
     expect(find.byType(Checkbox), findsNothing);
 
+    vm.dispose();
+  });
+
+  test('courier code: staff fixed to own branch, owner can switch branch', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final logger = DiagnosticsLogger();
+    final config =
+        ServerConfigController(storagePrefix: 't_code_staff', logger: logger);
+    await config.load();
+    final spooler = ReceiptSpoolerController(
+      printerGateway: _FakePrinterGateway(),
+      logger: logger,
+      storagePrefix: 't_spool_code',
+    );
+    await spooler.load();
+    final state = _FakeQadoraState();
+    final codeGateway = _FakeCourierCodeGateway();
+    final staffVm = RestaurantViewModel(
+      serverConfig: config,
+      authGateway: const _FakeAuthGateway(
+        role: UserRole.branchStaff,
+        branchId: 'br_1',
+      ),
+      branchGateway: state,
+      ownerGateway: state,
+      courierCodeGateway: codeGateway,
+      spooler: spooler,
+      logger: logger,
+      enableAutoPolling: false,
+    );
+    await staffVm.login(phone: '01022223333', password: 'StaffPassword1');
+    await staffVm.refreshCourierRegistrationCode();
+    expect(staffVm.courierRegistrationCode?.code, '0427');
+    expect(staffVm.courierCodeBranchId, 'br_1');
+    // Staff cannot switch to another branch's code.
+    await staffVm.selectCourierCodeBranch('br_2');
+    expect(staffVm.courierCodeBranchId, 'br_1');
+    expect(codeGateway.fetchedBranchIds, everyElement('br_1'));
+    // Code value is never in diagnostics.
+    expect(logger.exportRedactedReport().contains('0427'), isFalse);
+    staffVm.dispose();
+
+    final ownerConfig = ServerConfigController(
+        storagePrefix: 't_code_owner', logger: logger);
+    await ownerConfig.load();
+    final ownerVm = RestaurantViewModel(
+      serverConfig: ownerConfig,
+      authGateway: const _FakeAuthGateway(role: UserRole.owner),
+      branchGateway: state,
+      ownerGateway: state,
+      courierCodeGateway: codeGateway,
+      spooler: spooler,
+      logger: logger,
+      enableAutoPolling: false,
+    );
+    await ownerVm.login(phone: '01011223344', password: 'OwnerPassword1');
+    await ownerVm.selectCourierCodeBranch('br_2');
+    expect(ownerVm.courierCodeBranchId, 'br_2');
+    expect(ownerVm.courierRegistrationCode?.branchId, 'br_2');
+    ownerVm.dispose();
+  });
+
+  testWidgets('branch operations shows courier code card with ring, no numeric countdown',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final logger = DiagnosticsLogger();
+    final config =
+        ServerConfigController(storagePrefix: 't_code_ui', logger: logger);
+    await config.load();
+    final spooler = ReceiptSpoolerController(
+      printerGateway: _FakePrinterGateway(),
+      logger: logger,
+      storagePrefix: 't_spool_code_ui',
+    );
+    await spooler.load();
+    final state = _FakeQadoraState();
+    final vm = RestaurantViewModel(
+      serverConfig: config,
+      authGateway: const _FakeAuthGateway(
+        role: UserRole.branchStaff,
+        branchId: 'br_1',
+      ),
+      branchGateway: state,
+      ownerGateway: state,
+      courierCodeGateway: _FakeCourierCodeGateway(),
+      spooler: spooler,
+      logger: logger,
+      enableAutoPolling: false,
+    );
+    await vm.login(phone: '01022223333', password: 'StaffPassword1');
+    await vm.refreshCourierRegistrationCode();
+    await tester.pumpWidget(RestaurantApp(viewModel: vm));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('كود تسجيل الدليفري'), findsWidgets);
+    expect(find.byKey(const ValueKey<String>('courier_code_ring')),
+        findsWidgets);
+    expect(find.text('0427'), findsWidgets);
+    expect(find.textContaining('02:00'), findsNothing);
+    expect(find.textContaining('01:'), findsNothing);
     vm.dispose();
   });
 }

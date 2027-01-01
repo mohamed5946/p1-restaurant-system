@@ -4,12 +4,14 @@ import 'package:p1_shared/p1_shared.dart';
 class CourierGpsResult {
   final double? lat;
   final double? lng;
+  final double? accuracyMeters;
   final bool acquired;
   final String statusAr;
 
   const CourierGpsResult({
     this.lat,
     this.lng,
+    this.accuracyMeters,
     required this.acquired,
     required this.statusAr,
   });
@@ -63,6 +65,7 @@ class GeolocatorCourierLocationProvider implements CourierLocationProvider {
       return CourierGpsResult(
         lat: pos.latitude,
         lng: pos.longitude,
+        accuracyMeters: pos.accuracy,
         acquired: true,
         statusAr: 'تم تحديث موقعك بدقة ($coordsText)',
       );

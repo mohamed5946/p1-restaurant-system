@@ -1008,6 +1008,60 @@ class ActiveDeliveryTab extends StatelessWidget {
                 return ok;
               },
             ),
+            if (viewModel.geofenceRejection != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: const ValueKey<String>('geofence_guidance_banner'),
+                padding: const EdgeInsets.all(13),
+                decoration: BoxDecoration(
+                  color: CourierPalette.dangerWash,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                      color: CourierPalette.dangerRed.withValues(alpha: 0.45)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.social_distance_rounded,
+                            color: CourierPalette.dangerRed, size: 20),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'لسه بعيد عن دبوس التسليم',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w900,
+                              color: CourierPalette.dangerInk,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      viewModel.geofenceRejection!.guidanceAr,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: CourierPalette.dangerInk,
+                        height: 1.45,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'لو العميل استلم فعلًا والدبوس غلط، كلّم مسؤول الفرع يقدر يتمم التسليم من عنده بسبب مسجل. ولو التسليم فشل، زر إرجاع الطلب للفرع تحت متاح.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
 
             // 5. Failed Delivery & Return Order to Branch Action

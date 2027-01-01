@@ -1,4 +1,6 @@
 import 'dart:typed_data';
+import '../contracts/courier_registration_code.dart';
+import '../contracts/location_models.dart';
 import '../contracts/gateways.dart';
 import '../diagnostics/diagnostics_logger.dart';
 import '../models/domain_models.dart';
@@ -65,6 +67,8 @@ class RemoteAuthGateway implements AuthGateway {
     required String phone,
     required String password,
     required UserRole role,
+    String? branchId,
+    String? courierRegistrationCode,
   }) async {
     final res = await client.requestJson(
       method: 'POST',
@@ -76,9 +80,30 @@ class RemoteAuthGateway implements AuthGateway {
         'phone': phone.trim(),
         'password': password,
         'role': role.wireValue,
+        if (branchId != null && branchId.trim().isNotEmpty)
+          'branchId': branchId.trim(),
+        if (courierRegistrationCode != null &&
+            courierRegistrationCode.trim().isNotEmpty)
+          'courierRegistrationCode': courierRegistrationCode.trim(),
       },
     );
     return AuthSession.fromJson(res);
+  }
+
+  @override
+  Future<List<BranchModel>> listRegistrationBranches() async {
+    final res = await client.requestJson(
+      method: 'GET',
+      path: '/api/v1/branches',
+      authenticated: false,
+      useEtagCache: true,
+      category: DiagCategory.routing,
+    );
+    final raw = res['branches'];
+    if (raw is! List) return const <BranchModel>[];
+    return raw
+        .map((e) => BranchModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
   }
 
   @override
@@ -173,6 +198,29 @@ class RemoteAuthGateway implements AuthGateway {
   }
 }
 
+class RemoteCourierRegistrationCodeGateway
+    implements CourierRegistrationCodeGateway {
+  final P1HttpClient client;
+
+  const RemoteCourierRegistrationCodeGateway(this.client);
+
+  @override
+  Future<CourierRegistrationCode> fetchCourierRegistrationCode({
+    required String branchId,
+  }) async {
+    // The reply carries the live code: never cached, never logged (the
+    // HTTP client logs only method/path/status, and the redactor scrubs
+    // courierRegistrationCode/code fields as a second line of defence).
+    final res = await client.requestJson(
+      method: 'GET',
+      path: '/api/v1/admin/courier-registration-code'
+          '?branchId=${Uri.encodeQueryComponent(branchId)}',
+      category: DiagCategory.security,
+    );
+    return CourierRegistrationCode.fromJson(res);
+  }
+}
+
 class RemoteRealtimeEventsGateway implements RealtimeEventsGateway {
   final P1HttpClient client;
 
@@ -231,6 +279,40 @@ List<OrderModel> _parseOrders(Map<String, dynamic> res) {
       .map((e) => OrderModel.fromJson(Map<String, dynamic>.from(e as Map)))
       .toList();
 }
+
+OrderModel _parseOrder(Map<String, dynamic> res) {
+  final nested = res['order'];
+  return OrderModel.fromJson(
+    nested is Map ? Map<String, dynamic>.from(nested) : res,
+  );
+}
+
+Map<String, dynamic> _locationChangeBody({
+  required GeoPoint point,
+  required String label,
+  required String area,
+  required String street,
+  required String landmark,
+}) =>
+    <String, dynamic>{
+      'lat': point.lat,
+      'lng': point.lng,
+      if (point.accuracyMeters != null)
+        'accuracyMeters': point.accuracyMeters,
+      'label': label.trim(),
+      'area': area.trim(),
+      'street': street.trim(),
+      'landmark': landmark.trim(),
+      // Address snapshot aliases the server may store verbatim.
+      'address': <String, dynamic>{
+        'label': label.trim(),
+        'area': area.trim(),
+        'street': street.trim(),
+        'landmark': landmark.trim(),
+        'lat': point.lat,
+        'lng': point.lng,
+      },
+    };
 
 List<BranchModel> _parseBranches(Map<String, dynamic> res) {
   final raw = res['branches'];
@@ -427,6 +509,61 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
   }
 
   @override
+  Future<OrderLocationQuote> quoteOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/orders/$orderId/location/quote',
+      category: DiagCategory.order,
+      body: _locationChangeBody(
+        point: point,
+        label: label,
+        area: area,
+        street: street,
+        landmark: landmark,
+      ),
+    );
+    final quote = OrderLocationQuote.fromJson(res);
+    _lastLocationQuoteId = quote.quoteId;
+    return quote;
+  }
+
+  @override
+  Future<OrderModel> confirmOrderLocationChange({
+    required String orderId,
+    required GeoPoint point,
+    required String label,
+    required String area,
+    required String street,
+    String landmark = '',
+    required bool acceptExtraFee,
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/orders/$orderId/location/confirm',
+      category: DiagCategory.order,
+      body: <String, dynamic>{
+        ..._locationChangeBody(
+          point: point,
+          label: label,
+          area: area,
+          street: street,
+          landmark: landmark,
+        ),
+        'acceptExtraFee': acceptExtraFee,
+        if (_lastLocationQuoteId.isNotEmpty) 'quoteId': _lastLocationQuoteId,
+      },
+    );
+    return _parseOrder(res);
+  }
+
+  @override
   Future<List<OrderModel>> listMyOrders() async {
     final res = await client.requestJson(
       method: 'GET',
@@ -600,6 +737,39 @@ class RemoteBranchGateway implements BranchOperationsGateway {
     return OrderModel.fromJson(
       Map<String, dynamic>.from((res['order'] as Map?) ?? const {}),
     );
+  }
+
+  @override
+  Future<OrderModel> decideOrderLocationChange({
+    required String orderId,
+    required bool approve,
+    String reason = '',
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/admin/orders/$orderId/location-change/'
+          '${approve ? 'approve' : 'reject'}',
+      category: DiagCategory.order,
+      body: <String, dynamic>{
+        if (reason.trim().isNotEmpty) 'reason': reason.trim(),
+      },
+    );
+    return _parseOrder(res);
+  }
+
+  @override
+  Future<OrderModel> overrideDeliveryGeofence({
+    required String orderId,
+    required String reason,
+    required String pin,
+  }) async {
+    final res = await client.requestJson(
+      method: 'POST',
+      path: '/api/v1/admin/orders/$orderId/deliver-override',
+      category: DiagCategory.security,
+      body: <String, dynamic>{'reason': reason.trim(), 'pin': pin.trim()},
+    );
+    return _parseOrder(res);
   }
 
   @override
@@ -1062,12 +1232,26 @@ class RemoteCourierGateway implements CourierOperationsGateway {
   Future<OrderModel> deliverOrderWithPin({
     required String orderId,
     required String pin,
+    double? lat,
+    double? lng,
+    double? accuracyMeters,
   }) async {
     final res = await client.requestJson(
       method: 'POST',
       path: '/api/v1/courier/orders/$orderId/deliver',
       category: DiagCategory.security,
-      body: <String, dynamic>{'pin': pin.trim()},
+      body: <String, dynamic>{
+        'pin': pin.trim(),
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+        if (accuracyMeters != null) 'accuracyMeters': accuracyMeters,
+        if (lat != null && lng != null)
+          'courierLocation': <String, dynamic>{
+            'lat': lat,
+            'lng': lng,
+            if (accuracyMeters != null) 'accuracyMeters': accuracyMeters,
+          },
+      },
     );
     return OrderModel.fromJson(
       Map<String, dynamic>.from((res['order'] as Map?) ?? const {}),

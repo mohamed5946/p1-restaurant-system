@@ -14,16 +14,36 @@ const upgradeSql = fs.readFileSync(
   path.join(__dirname, '../migrations/0003_qadora_production_upgrade.sql'),
   'utf8',
 );
+const realtimeSql = fs.readFileSync(
+  path.join(__dirname, '../migrations/0004_qadora_realtime_security_perf.sql'),
+  'utf8',
+);
+const courierCodeSql = fs.readFileSync(
+  path.join(__dirname, '../migrations/0005_courier_registration_codes.sql'),
+  'utf8',
+);
+const locationSql = fs.readFileSync(
+  path.join(__dirname, '../migrations/0006_location_geofence.sql'),
+  'utf8',
+);
+const slaSql = fs.readFileSync(
+  path.join(__dirname, '../migrations/0007_sla_realtime_events.sql'),
+  'utf8',
+);
 
 test('Qadora Multi-Branch Peak Capacity Overflow, Branch-Exclusive Dishes, and Dual-Courier Pickup Race Safety', async () => {
   const db = new NodeSqliteAdapter(':memory:');
   await db.execScript(initSql);
   await db.execScript(seedSql);
   await db.execScript(upgradeSql);
+  await db.execScript(realtimeSql);
+  await db.execScript(courierCodeSql);
+  await db.execScript(locationSql);
+  await db.execScript(slaSql);
 
   const app = createApp(db, {
     jwtSecret: `qadora_race_secret_${crypto.randomUUID()}_${crypto.randomUUID()}`,
-    slaAcceptSeconds: 180,
+    slaAcceptSeconds: 600,
     autoTransferSeconds: 300,
     demoOtpHint: false,
     allowDemoSeed: false,
@@ -166,21 +186,36 @@ test('Qadora Multi-Branch Peak Capacity Overflow, Branch-Exclusive Dishes, and D
   await api('POST', `/api/v1/orders/${ord2Id}/ready`, branchBToken);
 
   // Two online couriers race to pick up Order #2 -> first succeeds (200), second fails cleanly (409)!
+  // Courier accounts now require the branch registration code (rotates
+  // after each use, so it is refetched before the second registration).
+  const code1 = String(
+    (await api('GET', '/api/v1/admin/courier-registration-code?branchId=br_b', ownerToken)).json
+      .code,
+  );
   const c1Token = String(
     (
       await api('POST', '/api/v1/auth/register', undefined, {
         name: 'كابتن أول',
         phone: '01211112222',
+        branchId: 'br_b',
+        courierRegistrationCode: code1,
         password: 'CourierPassword1',
         role: 'courier',
       })
     ).json.token,
   );
+  const code2 = String(
+    (await api('GET', '/api/v1/admin/courier-registration-code?branchId=br_b', ownerToken)).json
+      .code,
+  );
+  assert.notEqual(code2, code1, 'code must rotate immediately after use');
   const c2Token = String(
     (
       await api('POST', '/api/v1/auth/register', undefined, {
         name: 'كابتن ثانٍ',
         phone: '01511112222',
+        branchId: 'br_b',
+        courierRegistrationCode: code2,
         password: 'CourierPassword2',
         role: 'courier',
       })

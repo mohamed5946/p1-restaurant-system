@@ -34,6 +34,8 @@ export interface FcmMessageInput {
   readonly branchId?: string | null;
   readonly soundKey?: string;
   readonly seq?: number;
+  readonly orderStatus?: string;
+  readonly acceptDeadlineAt?: number;
 }
 
 export interface FcmSendResult {
@@ -227,6 +229,9 @@ export class FcmService {
           branchId: input.branchId ?? '',
           soundKey,
           seq: input.seq !== undefined ? String(input.seq) : '',
+          orderStatus: input.orderStatus ?? '',
+          acceptDeadlineAt:
+            input.acceptDeadlineAt !== undefined ? String(input.acceptDeadlineAt) : '',
         },
         android: {
           priority: 'high',

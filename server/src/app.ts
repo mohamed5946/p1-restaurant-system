@@ -5,6 +5,7 @@ import {
 } from './adapters/media_storage_adapters.ts';
 import { ensureTestAccountsSeeded } from './bootstrap.ts';
 import type { IDatabaseAdapter } from './contracts/database.ts';
+import { normalizePinSource, optionalValidPin } from './domain/geo.ts';
 import { PricingValidationError } from './domain/pricing.ts';
 import { BranchRoutingError, BranchRoutingService } from './domain/routing.ts';
 import { OrderTransitionError } from './domain/state_machine.ts';
@@ -21,12 +22,18 @@ import {
 } from './security/crypto.ts';
 import { SlidingWindowRateLimiter } from './security/rate_limiter.ts';
 import { AuditService } from './services/audit_service.ts';
+import {
+  CourierRegistrationCodeService,
+  CourierRegistrationError,
+  type CourierCodeRotationReason,
+} from './services/courier_registration_code_service.ts';
 import type { FcmConfig, FetchFn } from './services/fcm_service.ts';
 import {
   createOtpAdapter,
   ReverseWhatsappOtpService,
   type OtpConfig,
 } from './services/otp_service.ts';
+import { OrderLocationService } from './services/order_location_service.ts';
 import {
   PushEventService,
   type RealtimePublisher,
@@ -35,7 +42,9 @@ import {
 
 export interface AppConfig {
   readonly jwtSecret: string;
+  /** Branch approval window in seconds (default 600 = 10 minutes). */
   readonly slaAcceptSeconds: number;
+  /** Grace AFTER the approval deadline before auto-transfer (default 300). */
   readonly autoTransferSeconds: number;
   readonly demoOtpHint: boolean;
   /** Legacy single origin; prefer allowedOrigins. Comma-separated list ok. */
@@ -63,6 +72,10 @@ export interface AppConfig {
   readonly waitUntil?: (promise: Promise<unknown>) => void;
   readonly fetchFn?: FetchFn;
   readonly passwordPbkdf2Iterations?: number;
+  /** Geofenced delivery radius in metres (env DELIVERY_GEOFENCE_RADIUS_METERS, default 200). */
+  readonly deliveryGeofenceRadiusMeters?: number;
+  /** Extra fee per km outside branch zone on location edit (piasters, default 500). */
+  readonly locationEditExtraFeePerKmPiasters?: number;
 }
 
 const CORS_HEADERS: Readonly<Record<string, string>> = {
@@ -191,9 +204,18 @@ export function createApp(
     realtimePublisher: hubPublisher,
     waitUntil: config.waitUntil,
   });
-  const orders = new OrderRepository(db, catalog, pushEvents);
+  const orders = new OrderRepository(db, catalog, pushEvents, {
+    deliveryGeofenceRadiusMeters: config.deliveryGeofenceRadiusMeters,
+  });
+  const orderLocations = new OrderLocationService(db, {
+    catalog,
+    orders,
+    pushEvents,
+    extraFeePerKmPiasters: config.locationEditExtraFeePerKmPiasters,
+  });
   const media = mediaOverride ?? new HybridMediaStorageAdapter(db, config.mediaBucket);
   const routing = new BranchRoutingService();
+  const courierCodes = new CourierRegistrationCodeService(db, { jwtSecret: config.jwtSecret });
   const rateLimiter = new SlidingWindowRateLimiter(db);
   const enforceOtp = config.enforceSensitiveOtp !== false;
 
@@ -281,6 +303,18 @@ export function createApp(
   }
 
   return {
+    /**
+     * Approval-window expiry + auto-transfer sweep. Called by the Worker
+     * cron trigger (every minute) and lazily from orders/dashboard reads,
+     * so order_acceptance_expired fires even when nobody is fetching.
+     */
+    async sweepOverdueOrders(nowMs: number = Date.now()): Promise<void> {
+      await orders.sweepAndEscalateOverdueOrders({
+        autoTransferAfterMs: config.autoTransferSeconds * 1000,
+        slaAcceptSeconds: config.slaAcceptSeconds,
+        nowMs,
+      });
+    },
     async handle(req: Request, nowMs: number = Date.now()): Promise<Response> {
       const startMs = Date.now();
       const requestId = crypto.randomUUID();
@@ -299,6 +333,43 @@ export function createApp(
         meta?: Record<string, unknown>;
       }): void => {
         void audit.record({ ...entry, ip: clientIp, nowMs });
+      };
+
+      /**
+       * Courier registration code rotated: audit + realtime event to the
+       * owner and that branch's staff ONLY. The payload never contains the
+       * code; the restaurant UI refetches it from the authorised endpoint.
+       * Best-effort: a push failure must not fail registration/display.
+       */
+      const announceCourierCodeRotation = async (
+        branchId: string,
+        reason: CourierCodeRotationReason,
+        actor?: UserRecord,
+      ): Promise<void> => {
+        auditLog({
+          actorId: actor?.id ?? null,
+          actorRole: actor?.role ?? null,
+          action: 'courier_registration_code_rotated',
+          targetType: 'branch',
+          targetId: branchId,
+          branchId,
+          meta: { reason },
+        });
+        try {
+          await pushEvents.emit({
+            eventType: 'courier_registration_code_rotated',
+            branchId,
+            targetRoles: ['owner', 'branch_staff'],
+            titleAr: 'تم تجديد كود تسجيل الدليفري',
+            bodyAr: 'تم تجديد كود تسجيل الدليفري لهذا الفرع — افتح شاشة الكود لعرض الكود الحالي',
+            soundKey: 'order_update',
+            nowMs,
+          });
+        } catch {
+          console.log(
+            JSON.stringify({ level: 'warn', code: 'COURIER_CODE_ROTATION_EMIT_FAILED', branchId }),
+          );
+        }
       };
 
       if (method === 'OPTIONS') {
@@ -401,13 +472,66 @@ export function createApp(
           if (role !== 'customer' && role !== 'courier') {
             throw new AuthValidationError('التسجيل الذاتي متاح للعميل أو الدليفري فقط', 403);
           }
-          const user = await users.register({
-            name: String(body.name ?? ''),
-            phone: String(body.phone ?? ''),
-            password: String(body.password ?? ''),
-            role,
-            nowMs,
-          });
+          let user: UserRecord;
+          if (role === 'courier') {
+            // Courier account creation requires the branch's current
+            // 4-digit registration code (shown in the restaurant app,
+            // renewed every 120s and after each use). No SMS/WhatsApp OTP.
+            const rawCode = body.courierRegistrationCode;
+            const code =
+              typeof rawCode === 'number' && Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 9999
+                ? String(rawCode).padStart(4, '0')
+                : String(rawCode ?? '');
+            const branchId = typeof body.branchId === 'string' ? body.branchId : '';
+            try {
+              user = await courierCodes.registerCourier({
+                users,
+                name: String(body.name ?? ''),
+                phone: String(body.phone ?? ''),
+                password: String(body.password ?? ''),
+                branchId,
+                code,
+                ip: clientIp,
+                nowMs,
+              });
+            } catch (err) {
+              if (err instanceof CourierRegistrationError) {
+                auditLog({
+                  action:
+                    err.reason === 'locked'
+                      ? 'courier_registration_code_locked'
+                      : 'courier_registration_code_failed',
+                  targetType: 'branch',
+                  targetId: branchId || null,
+                  branchId: branchId || null,
+                  meta: { reason: err.reason },
+                });
+                if (err.rotatedBranchId) {
+                  await announceCourierCodeRotation(err.rotatedBranchId, 'failed_attempts');
+                }
+              }
+              throw err;
+            }
+            auditLog({
+              actorId: user.id,
+              actorRole: user.role,
+              action: 'courier_registration_code_used',
+              targetType: 'branch',
+              targetId: user.branchId,
+              branchId: user.branchId,
+            });
+            if (user.branchId) {
+              await announceCourierCodeRotation(user.branchId, 'used', user);
+            }
+          } else {
+            user = await users.register({
+              name: String(body.name ?? ''),
+              phone: String(body.phone ?? ''),
+              password: String(body.password ?? ''),
+              role,
+              nowMs,
+            });
+          }
           const token = await signAuthToken(
             {
               sub: user.id,
@@ -419,7 +543,7 @@ export function createApp(
             },
             config.jwtSecret,
           );
-          auditLog({ actorId: user.id, actorRole: user.role, action: 'auth_register', targetType: 'user', targetId: user.id });
+          auditLog({ actorId: user.id, actorRole: user.role, action: 'auth_register', targetType: 'user', targetId: user.id, branchId: user.branchId });
           return jsonResponse(201, { ok: true, token, user }, origin);
         }
 
@@ -708,11 +832,16 @@ export function createApp(
             ? body.items.map((x) => String((x as Record<string, unknown>).itemId ?? ''))
             : [];
 
+          const routingPin = optionalValidPin(
+            typeof body.lat === 'number' ? body.lat : null,
+            typeof body.lng === 'number' ? body.lng : null,
+            'موقع التوصيل',
+          );
           const decision = routing.resolve({
             branches,
             menusByBranchId: menusByBranch,
-            lat: typeof body.lat === 'number' ? body.lat : null,
-            lng: typeof body.lng === 'number' ? body.lng : null,
+            lat: routingPin?.lat ?? null,
+            lng: routingPin?.lng ?? null,
             area: typeof body.area === 'string' ? body.area : null,
             street: typeof body.street === 'string' ? body.street : null,
             manualBranchId: typeof body.manualBranchId === 'string' ? body.manualBranchId : null,
@@ -807,6 +936,9 @@ export function createApp(
             idempotencyKey,
             lat: typeof body.lat === 'number' ? body.lat : null,
             lng: typeof body.lng === 'number' ? body.lng : null,
+            pinSource: normalizePinSource(body.pinSource),
+            accuracyMeters:
+              typeof body.accuracyMeters === 'number' ? body.accuracyMeters : null,
             label: String(body.label ?? 'عنواني'),
             area: String(body.area ?? ''),
             street: String(body.street ?? ''),
@@ -844,6 +976,116 @@ export function createApp(
         if (method === 'GET' && orderDetailMatch) {
           const viewer = await requireAuth(req, undefined, nowMs);
           const order = await orders.getOrderDetail(orderDetailMatch[1], viewer, nowMs);
+          if (viewer.role !== 'courier') {
+            order.pendingLocationChange = await orderLocations.pendingForOrder(
+              orderDetailMatch[1],
+              nowMs,
+            );
+          }
+          return jsonResponse(200, { ok: true, order }, origin);
+        }
+
+        // Active-order delivery-location edit (see order_location_service.ts
+        // for the full contract): quote -> confirm -> branch approve/reject
+        // when the new pin is outside the branch zone.
+        const locationQuoteMatch = path.match(
+          /^\/api\/v1\/orders\/([^/]+)\/location\/quote$/,
+        );
+        if (method === 'POST' && locationQuoteMatch) {
+          const customer = await requireAuth(req, ['customer'], nowMs);
+          const rl = await enforceRateLimit('location_quote', customer.id, 10, 60_000, origin, nowMs);
+          if (rl) return rl;
+          const body = await parseJsonBody(req);
+          const quote = await orderLocations.quote({
+            orderId: locationQuoteMatch[1],
+            customer,
+            input: {
+              lat: body.lat,
+              lng: body.lng,
+              label: typeof body.label === 'string' ? body.label : undefined,
+              area: typeof body.area === 'string' ? body.area : undefined,
+              street: typeof body.street === 'string' ? body.street : undefined,
+              landmark: typeof body.landmark === 'string' ? body.landmark : undefined,
+              pinSource: normalizePinSource(body.pinSource ?? 'manual'),
+            },
+            nowMs,
+          });
+          auditLog({ actorId: customer.id, actorRole: customer.role, action: 'order_location_quote', targetType: 'order', targetId: locationQuoteMatch[1], meta: { outsideZone: quote.outsideZone === true, extraFeePiasters: Number(quote.extraFeePiasters ?? 0) } });
+          return jsonResponse(200, { ok: true, quote }, origin);
+        }
+
+        const locationConfirmMatch = path.match(
+          /^\/api\/v1\/orders\/([^/]+)\/location\/confirm$/,
+        );
+        if (method === 'POST' && locationConfirmMatch) {
+          const customer = await requireAuth(req, ['customer'], nowMs);
+          const rl = await enforceRateLimit('location_confirm', customer.id, 10, 60_000, origin, nowMs);
+          if (rl) return rl;
+          const body = await parseJsonBody(req);
+          const result = await orderLocations.confirm({
+            orderId: locationConfirmMatch[1],
+            customer,
+            quoteId: String(body.quoteId ?? ''),
+            acceptExtraFee: body.acceptExtraFee === true,
+            nowMs,
+          });
+          auditLog({ actorId: customer.id, actorRole: customer.role, action: 'order_location_confirm', targetType: 'order', targetId: locationConfirmMatch[1], meta: { status: String(result.locationChange.status ?? '') } });
+          return jsonResponse(200, { ok: true, ...result }, origin);
+        }
+
+        const locationHistoryMatch = path.match(
+          /^\/api\/v1\/orders\/([^/]+)\/location-changes$/,
+        );
+        if (method === 'GET' && locationHistoryMatch) {
+          const viewer = await requireAuth(req, undefined, nowMs);
+          const locationChanges = await orderLocations.history({
+            orderId: locationHistoryMatch[1],
+            viewer,
+            nowMs,
+          });
+          return jsonResponse(200, { ok: true, locationChanges }, origin);
+        }
+
+        const locationDecisionMatch = path.match(
+          /^\/api\/v1\/admin\/orders\/([^/]+)\/location-change\/(approve|reject)$/,
+        );
+        if (method === 'POST' && locationDecisionMatch) {
+          const actor = await requireAuth(req, ['owner', 'branch_staff'], nowMs);
+          const body = await parseJsonBody(req);
+          const result = await orderLocations.decide({
+            orderId: locationDecisionMatch[1],
+            actor,
+            changeId: typeof body.changeId === 'string' ? body.changeId : undefined,
+            approve: locationDecisionMatch[2] === 'approve',
+            reason: typeof body.reason === 'string' ? body.reason : undefined,
+            nowMs,
+          });
+          auditLog({ actorId: actor.id, actorRole: actor.role, action: `order_location_change_${locationDecisionMatch[2]}`, targetType: 'order', targetId: locationDecisionMatch[1] });
+          return jsonResponse(200, { ok: true, ...result }, origin);
+        }
+
+        // Geofence override: branch manager/owner only, mandatory reason,
+        // customer PIN still required. Couriers cannot self-override.
+        const deliverOverrideMatch = path.match(
+          /^\/api\/v1\/admin\/orders\/([^/]+)\/deliver-override$/,
+        );
+        if (method === 'POST' && deliverOverrideMatch) {
+          const actor = await requireAuth(req, ['owner', 'branch_staff'], nowMs);
+          const rl = await enforceRateLimit('deliver_override', actor.id, 10, 60_000, origin, nowMs);
+          if (rl) return rl;
+          const body = await parseJsonBody(req);
+          const order = await orders.overrideDeliverOrder({
+            orderId: deliverOverrideMatch[1],
+            actor,
+            confirmationPin: String(body.pin ?? ''),
+            reason: String(body.reason ?? ''),
+            lat: typeof body.lat === 'number' ? body.lat : null,
+            lng: typeof body.lng === 'number' ? body.lng : null,
+            accuracyMeters:
+              typeof body.accuracyMeters === 'number' ? body.accuracyMeters : null,
+            nowMs,
+          });
+          auditLog({ actorId: actor.id, actorRole: actor.role, action: 'delivery_geofence_override', targetType: 'order', targetId: deliverOverrideMatch[1] });
           return jsonResponse(200, { ok: true, order }, origin);
         }
 
@@ -870,6 +1112,20 @@ export function createApp(
             nowMs,
           });
           return jsonResponse(200, { ok: true, ...result }, origin);
+        }
+
+        const rejectMatch = path.match(/^\/api\/v1\/orders\/([^/]+)\/reject$/);
+        if (method === 'POST' && rejectMatch) {
+          const actor = await requireAuth(req, ['branch_staff', 'owner'], nowMs);
+          const body = await parseJsonBody(req);
+          const order = await orders.rejectOrderByBranch({
+            orderId: rejectMatch[1],
+            actor,
+            reason: String(body.reason ?? ''),
+            nowMs,
+          });
+          auditLog({ actorId: actor.id, actorRole: actor.role, action: 'order_rejected', targetType: 'order', targetId: rejectMatch[1] });
+          return jsonResponse(200, { ok: true, order }, origin);
         }
 
         const readyMatch = path.match(/^\/api\/v1\/orders\/([^/]+)\/ready$/);
@@ -1085,11 +1341,15 @@ export function createApp(
             actor.role === 'owner' &&
             (body.nameAr !== undefined ||
               body.addressAr !== undefined ||
+              body.lat !== undefined ||
+              body.lng !== undefined ||
+              body.deliveryRadiusKm !== undefined ||
               body.deliveryFeePiasters !== undefined ||
               body.zones !== undefined)
           ) {
             requireSensitiveOtpIfEnabled(actor, nowMs);
           }
+          const before = await catalog.getBranchById(targetBranchId);
           const branch = await catalog.updateBranchSettings({
             branchId: targetBranchId,
             nameAr: typeof body.nameAr === 'string' ? body.nameAr : undefined,
@@ -1112,7 +1372,30 @@ export function createApp(
             printerIp: typeof body.printerIp === 'string' ? body.printerIp : undefined,
             printerPort: typeof body.printerPort === 'number' ? body.printerPort : undefined,
           });
-          auditLog({ actorId: actor.id, actorRole: actor.role, action: 'branch_settings_update', targetType: 'branch', targetId: branch.id, branchId: branch.id });
+          auditLog({
+            actorId: actor.id,
+            actorRole: actor.role,
+            action: 'branch_settings_update',
+            targetType: 'branch',
+            targetId: branch.id,
+            branchId: branch.id,
+            meta: before
+              ? {
+                  nameArBefore: before.nameAr,
+                  nameArAfter: branch.nameAr,
+                  addressArBefore: before.addressAr,
+                  addressArAfter: branch.addressAr,
+                  latBefore: before.lat,
+                  lngBefore: before.lng,
+                  latAfter: branch.lat,
+                  lngAfter: branch.lng,
+                  radiusKmBefore: before.deliveryRadiusKm,
+                  radiusKmAfter: branch.deliveryRadiusKm,
+                  feePiastersBefore: before.deliveryFeePiasters,
+                  feePiastersAfter: branch.deliveryFeePiasters,
+                }
+              : {},
+          });
           return jsonResponse(200, { ok: true, branch }, origin);
         }
 
@@ -1125,8 +1408,10 @@ export function createApp(
             nameAr: String(body.nameAr ?? ''),
             nameEn: String(body.nameEn ?? body.nameAr ?? ''),
             addressAr: String(body.addressAr ?? ''),
-            lat: Number(body.lat ?? 30.05),
-            lng: Number(body.lng ?? 31.33),
+            // Exact pin required: missing/invalid coordinates are rejected
+            // by the repository instead of defaulting to a guessed location.
+            lat: typeof body.lat === 'number' ? body.lat : Number.NaN,
+            lng: typeof body.lng === 'number' ? body.lng : Number.NaN,
             deliveryRadiusKm: Number(body.deliveryRadiusKm ?? 8.5),
             zones: Array.isArray(body.zones) ? body.zones.map(String) : [],
             deliveryFeePiasters: Number(body.deliveryFeePiasters ?? 2500),
@@ -1139,6 +1424,69 @@ export function createApp(
           });
           auditLog({ actorId: owner.id, actorRole: owner.role, action: 'branch_create', targetType: 'branch', targetId: branch.id, branchId: branch.id });
           return jsonResponse(201, { ok: true, branch }, origin);
+        }
+
+        // Courier registration code for display in the restaurant app.
+        // Owner: any branch (branchId required). Branch staff: own branch
+        // only, fail closed on mismatch. Customer/courier: forbidden.
+        // The UI fetches on open / expiry countdown / rotation event only.
+        if (method === 'GET' && path === '/api/v1/admin/courier-registration-code') {
+          const actor = await requireAuth(req, ['owner', 'branch_staff'], nowMs);
+          const rl = await enforceRateLimit(
+            'courier_code_view',
+            actor.id,
+            30,
+            60_000,
+            origin,
+            nowMs,
+          );
+          if (rl) return rl;
+
+          const requestedBranchId = url.searchParams.get('branchId')?.trim() || null;
+          let branchId: string;
+          if (actor.role === 'owner') {
+            if (!requestedBranchId) {
+              throw new AuthValidationError(
+                'حدد الفرع لعرض كود تسجيل الدليفري الخاص به',
+                400,
+                'COURIER_BRANCH_REQUIRED',
+              );
+            }
+            branchId = requestedBranchId;
+          } else {
+            if (!actor.branchId) {
+              throw new AuthValidationError('حساب موظف الفرع غير مرتبط بفرع', 403);
+            }
+            if (requestedBranchId && requestedBranchId !== actor.branchId) {
+              throw new AuthValidationError('لا يمكنك عرض كود تسجيل دليفري لفرع آخر', 403);
+            }
+            branchId = actor.branchId;
+          }
+
+          const current = await courierCodes.getCurrentCode(branchId, nowMs);
+          auditLog({
+            actorId: actor.id,
+            actorRole: actor.role,
+            action: 'courier_registration_code_viewed',
+            targetType: 'branch',
+            targetId: branchId,
+            branchId,
+          });
+          if (current.rotated && current.rotationReason) {
+            await announceCourierCodeRotation(branchId, current.rotationReason, actor);
+          }
+          return jsonResponse(
+            200,
+            {
+              ok: true,
+              branchId: current.branchId,
+              code: current.code,
+              expiresAt: current.expiresAt,
+              serverTimeMs: nowMs,
+              ttlSeconds: current.ttlSeconds,
+            },
+            origin,
+          );
         }
 
         if (method === 'GET' && path === '/api/v1/admin/staff') {
@@ -1355,11 +1703,16 @@ export function createApp(
         if (method === 'PATCH' && path === '/api/v1/courier/status') {
           const courier = await requireAuth(req, ['courier'], nowMs);
           const body = await parseJsonBody(req);
+          const presencePin = optionalValidPin(
+            typeof body.lat === 'number' ? body.lat : null,
+            typeof body.lng === 'number' ? body.lng : null,
+            'موقع المندوب',
+          );
           const updated = await users.updateCourierPresence({
             courierId: courier.id,
             isOnline: typeof body.isOnline === 'boolean' ? body.isOnline : courier.isOnline,
-            lat: typeof body.lat === 'number' ? body.lat : null,
-            lng: typeof body.lng === 'number' ? body.lng : null,
+            lat: presencePin?.lat ?? null,
+            lng: presencePin?.lng ?? null,
           });
           return jsonResponse(200, { ok: true, user: updated }, origin);
         }
@@ -1368,10 +1721,15 @@ export function createApp(
           const courier = await requireAuth(req, ['courier'], nowMs);
           const latParam = url.searchParams.get('lat');
           const lngParam = url.searchParams.get('lng');
+          const courierPin = optionalValidPin(
+            latParam ? Number(latParam) : null,
+            lngParam ? Number(lngParam) : null,
+            'موقع المندوب',
+          );
           const readyOrders = await orders.listReadyOrdersForCourier({
             courier,
-            lat: latParam ? Number(latParam) : null,
-            lng: lngParam ? Number(lngParam) : null,
+            lat: courierPin?.lat ?? null,
+            lng: courierPin?.lng ?? null,
             nowMs,
           });
           return jsonResponse(
@@ -1410,10 +1768,21 @@ export function createApp(
           if (rl) return rl;
 
           const body = await parseJsonBody(req);
+          if (body.geofenceOverride !== undefined || body.overrideReason !== undefined) {
+            throw new AuthValidationError(
+              'لا يمكن للمندوب تجاوز نطاق التسليم بنفسه — تواصل مع مدير الفرع',
+              403,
+              'GEOFENCE_OVERRIDE_FORBIDDEN',
+            );
+          }
           const order = await orders.courierDeliverOrder({
             orderId: deliverMatch[1],
             courier,
             confirmationPin: String(body.pin ?? ''),
+            lat: typeof body.lat === 'number' ? body.lat : null,
+            lng: typeof body.lng === 'number' ? body.lng : null,
+            accuracyMeters:
+              typeof body.accuracyMeters === 'number' ? body.accuracyMeters : null,
             nowMs,
           });
           return jsonResponse(200, { ok: true, order }, origin);
@@ -1543,6 +1912,7 @@ export function createApp(
         let status = 500;
         let message = 'حدث خطأ داخلي في الخادم';
         let code = 'INTERNAL_ERROR';
+        let details: Record<string, unknown> = {};
 
         if (err instanceof AuthValidationError) {
           status = err.statusCode;
@@ -1559,14 +1929,20 @@ export function createApp(
         } else if (err instanceof OrderTransitionError) {
           status = err.statusCode;
           message = err.message;
-          code = 'ORDER_STATE_ERROR';
+          code = err.errorCode;
+          details = err.details ?? {};
         } else if (
           err instanceof Error &&
           typeof (err as { statusCode?: unknown }).statusCode === 'number'
         ) {
           status = (err as { statusCode: number }).statusCode;
           message = err.message;
-          code = 'REQUEST_REJECTED';
+          const maybeCode = (err as { errorCode?: unknown }).errorCode;
+          code = typeof maybeCode === 'string' && maybeCode ? maybeCode : 'REQUEST_REJECTED';
+          const maybeDetails = (err as { details?: unknown }).details;
+          if (maybeDetails && typeof maybeDetails === 'object' && !Array.isArray(maybeDetails)) {
+            details = maybeDetails as Record<string, unknown>;
+          }
         } else if (err instanceof Error && err.message) {
           status = 400;
           message = err.message.slice(0, 300);
@@ -1585,7 +1961,11 @@ export function createApp(
           }),
         );
 
-        return jsonResponse(status, { ok: false, code, error: message, requestId }, origin);
+        return jsonResponse(
+          status,
+          { ok: false, code, error: message, requestId, ...details },
+          origin,
+        );
       }
     },
   };

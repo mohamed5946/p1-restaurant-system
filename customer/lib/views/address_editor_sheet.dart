@@ -237,7 +237,61 @@ Future<void> showManualBranchPickerSheet(
                               ),
                             ),
                             const SizedBox(width: 8),
-                            FoodieOptionRadio(selected: selectedManual),
+                            Column(
+                              children: [
+                                FoodieOptionRadio(selected: selectedManual),
+                                IconButton(
+                                  key: ValueKey<String>(
+                                      'branch_map_btn_${branch.id}'),
+                                  tooltip: 'عرض موقع الفرع على الخريطة',
+                                  icon: const Icon(
+                                    Icons.map_rounded,
+                                    color: FoodieColors.royalPurple,
+                                  ),
+                                  onPressed: () => showDialog<void>(
+                                    context: context,
+                                    builder: (dialogCtx) => Directionality(
+                                      textDirection: TextDirection.rtl,
+                                      child: AlertDialog(
+                                        backgroundColor: Colors.white,
+                                        content: SizedBox(
+                                          width: 420,
+                                          child: QadoraLocationMapView(
+                                            point: GeoPoint(
+                                              lat: branch.lat,
+                                              lng: branch.lng,
+                                            ),
+                                            titleAr: branch.nameAr,
+                                            subtitleAr: branch.addressAr,
+                                          ),
+                                        ),
+                                        actions: [
+                                          TextButton.icon(
+                                            onPressed: () =>
+                                                ExternalLauncher
+                                                    .openGoogleMaps(
+                                              lat: branch.lat,
+                                              lng: branch.lng,
+                                              fallbackAddressQuery:
+                                                  branch.addressAr,
+                                            ),
+                                            icon: const Icon(
+                                                Icons.directions_rounded),
+                                            label: const Text(
+                                                'فتح في خرائط جوجل'),
+                                          ),
+                                          TextButton(
+                                            onPressed: () =>
+                                                Navigator.pop(dialogCtx),
+                                            child: const Text('إغلاق'),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
                       ),
@@ -441,6 +495,20 @@ Future<void> showCustomerAddressEditorSheet(
                     ),
                   ),
                 ],
+                const SizedBox(height: 12),
+                QadoraMapPinPicker(
+                  key: const ValueKey<String>('address_map_pin_picker'),
+                  initialPoint: (capturedLat != null && capturedLng != null)
+                      ? GeoPoint(lat: capturedLat!, lng: capturedLng!)
+                      : null,
+                  onLocateMe: () => QadoraGps.locate(),
+                  onPinChanged: (point) {
+                    // Manual pin anywhere (even a place you're not at now);
+                    // saved with the address and snapshotted into orders.
+                    capturedLat = point.lat;
+                    capturedLng = point.lng;
+                  },
+                ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: labelCtrl,
