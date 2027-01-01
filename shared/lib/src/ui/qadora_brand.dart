@@ -38,9 +38,10 @@ class QadoraPalette {
   static const Color crimsonWash = Color(0xFFFFE4E6);
 }
 
-/// Clean designated Qadora brand logo slot for headers and auth screens.
-/// Displays temporary typographic Qadora mark in Purple & Gold until the official logo file is supplied.
-/// Never uses or crops the storefront/person reference photograph.
+/// Official Qadora logo (KADDOURA / KOSHARY & PIZZA) from the single
+/// master asset `shared/assets/brand/qadora_logo.png` — swapping that one
+/// file (plus regenerated icons) rebrands every header/login/profile.
+/// Falls back to the typographic mark if the asset ever fails to load.
 class QadoraBrandMark extends StatelessWidget {
   final double size;
   final bool lightOnDark;
@@ -53,49 +54,82 @@ class QadoraBrandMark extends StatelessWidget {
     this.subtitleAr,
   });
 
+  static const String logoAsset = 'assets/brand/qadora_logo_512.png';
+  static const String logoPackage = 'p1_shared';
+
+  Widget _typographicFallback() {
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: <Color>[QadoraPalette.gold, QadoraPalette.goldOrange],
+          ),
+          borderRadius: BorderRadius.circular(size * 0.30),
+          border: Border.all(
+            color: lightOnDark
+                ? Colors.white.withValues(alpha: 0.32)
+                : QadoraPalette.royalPurple.withValues(alpha: 0.25),
+            width: 1.6,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.16),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        alignment: Alignment.center,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 5),
+            child: Text(
+              'قدورة',
+              style: TextStyle(
+                color: QadoraPalette.goldInk,
+                fontSize: size * 0.33,
+                fontWeight: FontWeight.w900,
+                height: 1.0,
+              ),
+            ),
+          ),
+        ),
+      );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: <Color>[QadoraPalette.gold, QadoraPalette.goldOrange],
-            ),
-            borderRadius: BorderRadius.circular(size * 0.30),
-            border: Border.all(
-              color: lightOnDark
-                  ? Colors.white.withValues(alpha: 0.32)
-                  : QadoraPalette.royalPurple.withValues(alpha: 0.25),
-              width: 1.6,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.16),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          alignment: Alignment.center,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5),
-              child: Text(
-                'قدورة',
-                style: TextStyle(
-                  color: QadoraPalette.goldInk,
-                  fontSize: size * 0.33,
-                  fontWeight: FontWeight.w900,
-                  height: 1.0,
+        Semantics(
+          label: 'شعار قدورة',
+          image: true,
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.18),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
                 ),
-              ),
+              ],
+            ),
+            child: Image.asset(
+                logoAsset,
+                package: logoPackage,
+                width: size,
+                height: size,
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.high,
+              errorBuilder: (_, _, _) => _typographicFallback(),
             ),
           ),
         ),

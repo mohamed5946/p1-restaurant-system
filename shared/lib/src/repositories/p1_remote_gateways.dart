@@ -127,11 +127,7 @@ class RemoteAuthGateway implements AuthGateway {
       category: DiagCategory.security,
       body: <String, dynamic>{'phone': phone.trim(), 'purpose': purpose},
     );
-    return OtpChallengeResponse(
-      sent: res['sent'] == true,
-      expiresAt: ((res['expiresAt'] ?? 0) as num).toInt(),
-      demoCode: res['demoCode']?.toString(),
-    );
+    return OtpChallengeResponse.fromJson(res);
   }
 
   @override
@@ -206,6 +202,59 @@ class RemoteRealtimeEventsGateway implements RealtimeEventsGateway {
       },
     );
   }
+
+  @override
+  Future<void> unregisterPushDeviceToken({
+    required String token,
+    String platform = 'android',
+  }) async {
+    await client.requestJson(
+      method: 'DELETE',
+      path: '/api/v1/push/register-token',
+      body: <String, dynamic>{
+        'token': token.trim(),
+        'platform': platform,
+      },
+    );
+  }
+}
+
+/// Cache keys for authenticated payloads are scoped to the account so a
+/// shared device never shows the previous user's orders/dashboard.
+String _userScopedKey(P1HttpClient client, String base) =>
+    '${base}_${client.config.currentUser?.id ?? 'anon'}';
+
+List<OrderModel> _parseOrders(Map<String, dynamic> res) {
+  final raw = res['orders'];
+  if (raw is! List) return const <OrderModel>[];
+  return raw
+      .map((e) => OrderModel.fromJson(Map<String, dynamic>.from(e as Map)))
+      .toList();
+}
+
+List<BranchModel> _parseBranches(Map<String, dynamic> res) {
+  final raw = res['branches'];
+  if (raw is! List) return const <BranchModel>[];
+  return raw
+      .map((e) => BranchModel.fromJson(Map<String, dynamic>.from(e as Map)))
+      .toList();
+}
+
+BranchMenuBundle _parseMenuBundle(Map<String, dynamic> res) {
+  return BranchMenuBundle(
+    branch: BranchModel.fromJson(
+      Map<String, dynamic>.from((res['branch'] as Map?) ?? const {}),
+    ),
+    categories: (res['categories'] as List? ?? const [])
+        .map((c) => CategoryModel.fromJson(Map<String, dynamic>.from(c as Map)))
+        .toList(),
+    items: (res['items'] as List? ?? const [])
+        .map((i) => MenuItemModel.fromJson(Map<String, dynamic>.from(i as Map)))
+        .toList(),
+    vouchers: (res['vouchers'] as List? ?? const [])
+        .map((v) => VoucherModel.fromJson(Map<String, dynamic>.from(v as Map)))
+        .toList(),
+  );
 }
 
 class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
@@ -222,7 +271,7 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
       useEtagCache: true,
       category: DiagCategory.routing,
     );
-    await client.config.writeJsonCache('branches', res);
+    await client.config.writeTimestampedJsonCache('branches', res);
     final raw = res['branches'];
     if (raw is! List) return const <BranchModel>[];
     return raw
@@ -236,7 +285,9 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
       method: 'GET',
       path: '/api/v1/categories',
       authenticated: false,
+      useEtagCache: true,
     );
+    await client.config.writeTimestampedJsonCache('categories', res);
     final raw = res['categories'];
     if (raw is! List) return const <CategoryModel>[];
     return raw
@@ -268,7 +319,7 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
         if (items.isNotEmpty) 'items': items.map((e) => e.toJson()).toList(),
       },
     );
-    await client.config.writeJsonCache('last_routing_menu', res);
+    await client.config.writeTimestampedJsonCache('last_routing_menu', res);
     return RoutingResolutionModel.fromJson(res);
   }
 
@@ -286,24 +337,35 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
       authenticated: false,
       useEtagCache: true,
     );
-    final branch = BranchModel.fromJson(
-      Map<String, dynamic>.from((res['branch'] as Map?) ?? const {}),
-    );
-    final cats = (res['categories'] as List? ?? const [])
-        .map((c) => CategoryModel.fromJson(Map<String, dynamic>.from(c as Map)))
+    await client.config.writeTimestampedJsonCache('menu_$branchId', res);
+    return _parseMenuBundle(res);
+  }
+
+  /// Stale-while-revalidate snapshots: render instantly, refresh behind.
+  Future<List<BranchModel>?> loadCachedBranches() async {
+    final cached = await client.config.readJsonCache('branches');
+    return cached == null ? null : _parseBranches(cached);
+  }
+
+  Future<List<CategoryModel>?> loadCachedCategories() async {
+    final cached = await client.config.readJsonCache('categories');
+    if (cached == null) return null;
+    final raw = cached['categories'];
+    if (raw is! List) return null;
+    return raw
+        .map((e) => CategoryModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
-    final items = (res['items'] as List? ?? const [])
-        .map((i) => MenuItemModel.fromJson(Map<String, dynamic>.from(i as Map)))
-        .toList();
-    final vouchers = (res['vouchers'] as List? ?? const [])
-        .map((v) => VoucherModel.fromJson(Map<String, dynamic>.from(v as Map)))
-        .toList();
-    return BranchMenuBundle(
-      branch: branch,
-      categories: cats,
-      items: items,
-      vouchers: vouchers,
-    );
+  }
+
+  Future<BranchMenuBundle?> loadCachedBranchMenu(String branchId) async {
+    final cached = await client.config.readJsonCache('menu_$branchId');
+    return cached == null ? null : _parseMenuBundle(cached);
+  }
+
+  Future<List<OrderModel>?> loadCachedMyOrders() async {
+    final cached = await client.config
+        .readJsonCache(_userScopedKey(client, 'customer_orders'));
+    return cached == null ? null : _parseOrders(cached);
   }
 
   @override
@@ -371,7 +433,10 @@ class RemoteCustomerGateway implements CustomerCatalogAndOrderGateway {
       path: '/api/v1/orders',
       category: DiagCategory.order,
     );
-    await client.config.writeJsonCache('customer_orders', res);
+    await client.config.writeTimestampedJsonCache(
+      _userScopedKey(client, 'customer_orders'),
+      res,
+    );
     final raw = res['orders'];
     if (raw is! List) return const <OrderModel>[];
     return raw
@@ -428,6 +493,7 @@ class RemoteBranchGateway implements BranchOperationsGateway {
       authenticated: false,
       useEtagCache: true,
     );
+    await client.config.writeTimestampedJsonCache('branches', res);
     final raw = res['branches'];
     if (raw is! List) return const <BranchModel>[];
     return raw
@@ -451,6 +517,10 @@ class RemoteBranchGateway implements BranchOperationsGateway {
       method: 'GET',
       path: '/api/v1/orders$qs',
       category: DiagCategory.order,
+    );
+    await client.config.writeTimestampedJsonCache(
+      _userScopedKey(client, 'branch_orders_${branchId ?? 'all'}'),
+      res,
     );
     final raw = res['orders'];
     if (raw is! List) return const <OrderModel>[];
@@ -575,24 +645,27 @@ class RemoteBranchGateway implements BranchOperationsGateway {
       authenticated: false,
       useEtagCache: true,
     );
-    final branch = BranchModel.fromJson(
-      Map<String, dynamic>.from((res['branch'] as Map?) ?? const {}),
+    await client.config
+        .writeTimestampedJsonCache('branch_menu_$branchId', res);
+    return _parseMenuBundle(res);
+  }
+
+  Future<List<OrderModel>?> loadCachedBranchOrders({String? branchId}) async {
+    final cached = await client.config.readJsonCache(
+      _userScopedKey(client, 'branch_orders_${branchId ?? 'all'}'),
     );
-    final cats = (res['categories'] as List? ?? const [])
-        .map((c) => CategoryModel.fromJson(Map<String, dynamic>.from(c as Map)))
-        .toList();
-    final items = (res['items'] as List? ?? const [])
-        .map((i) => MenuItemModel.fromJson(Map<String, dynamic>.from(i as Map)))
-        .toList();
-    final vouchers = (res['vouchers'] as List? ?? const [])
-        .map((v) => VoucherModel.fromJson(Map<String, dynamic>.from(v as Map)))
-        .toList();
-    return BranchMenuBundle(
-      branch: branch,
-      categories: cats,
-      items: items,
-      vouchers: vouchers,
-    );
+    return cached == null ? null : _parseOrders(cached);
+  }
+
+  Future<BranchMenuBundle?> loadCachedBranchFullMenu(String branchId) async {
+    final cached =
+        await client.config.readJsonCache('branch_menu_$branchId');
+    return cached == null ? null : _parseMenuBundle(cached);
+  }
+
+  Future<List<BranchModel>?> loadCachedBranches() async {
+    final cached = await client.config.readJsonCache('branches');
+    return cached == null ? null : _parseBranches(cached);
   }
 
   @override
@@ -649,7 +722,17 @@ class RemoteOwnerAdminGateway implements OwnerAdminGateway {
       method: 'GET',
       path: '/api/v1/admin/dashboard',
     );
+    await client.config.writeTimestampedJsonCache(
+      _userScopedKey(client, 'owner_dashboard'),
+      res,
+    );
     return OwnerDashboardModel.fromJson(res);
+  }
+
+  Future<OwnerDashboardModel?> loadCachedDashboard() async {
+    final cached = await client.config
+        .readJsonCache(_userScopedKey(client, 'owner_dashboard'));
+    return cached == null ? null : OwnerDashboardModel.fromJson(cached);
   }
 
   @override
@@ -689,6 +772,10 @@ class RemoteOwnerAdminGateway implements OwnerAdminGateway {
     final res = await client.requestJson(
       method: 'GET',
       path: '/api/v1/admin/staff',
+    );
+    await client.config.writeTimestampedJsonCache(
+      _userScopedKey(client, 'admin_staff'),
+      res,
     );
     final raw = res['staff'];
     if (raw is! List) return const <UserModel>[];
@@ -753,6 +840,10 @@ class RemoteOwnerAdminGateway implements OwnerAdminGateway {
     final res = await client.requestJson(
       method: 'GET',
       path: '/api/v1/admin/menu-items$qs',
+    );
+    await client.config.writeTimestampedJsonCache(
+      _userScopedKey(client, 'admin_menu_${branchId ?? 'all'}'),
+      res,
     );
     final cats = (res['categories'] as List? ?? const [])
         .map((c) => CategoryModel.fromJson(Map<String, dynamic>.from(c as Map)))
@@ -926,6 +1017,10 @@ class RemoteCourierGateway implements CourierOperationsGateway {
       path: '/api/v1/courier/ready-orders$qs',
       category: DiagCategory.order,
     );
+    await client.config.writeTimestampedJsonCache(
+      _userScopedKey(client, 'courier_ready_orders'),
+      res,
+    );
     final raw = res['orders'];
     if (raw is! List) return const <OrderModel>[];
     return raw
@@ -939,6 +1034,10 @@ class RemoteCourierGateway implements CourierOperationsGateway {
       method: 'GET',
       path: '/api/v1/orders',
       category: DiagCategory.order,
+    );
+    await client.config.writeTimestampedJsonCache(
+      _userScopedKey(client, 'courier_my_orders'),
+      res,
     );
     final raw = res['orders'];
     if (raw is! List) return const <OrderModel>[];
@@ -1001,7 +1100,29 @@ class RemoteCourierGateway implements CourierOperationsGateway {
       method: 'GET',
       path: '/api/v1/courier/cash-summary',
     );
+    await client.config.writeTimestampedJsonCache(
+      _userScopedKey(client, 'courier_cash_summary'),
+      res,
+    );
     return CourierCashSummaryModel.fromJson(res);
+  }
+
+  Future<List<OrderModel>?> loadCachedReadyOrders() async {
+    final cached = await client.config
+        .readJsonCache(_userScopedKey(client, 'courier_ready_orders'));
+    return cached == null ? null : _parseOrders(cached);
+  }
+
+  Future<List<OrderModel>?> loadCachedMyOrders() async {
+    final cached = await client.config
+        .readJsonCache(_userScopedKey(client, 'courier_my_orders'));
+    return cached == null ? null : _parseOrders(cached);
+  }
+
+  Future<CourierCashSummaryModel?> loadCachedCashSummary() async {
+    final cached = await client.config
+        .readJsonCache(_userScopedKey(client, 'courier_cash_summary'));
+    return cached == null ? null : CourierCashSummaryModel.fromJson(cached);
   }
 
   @override

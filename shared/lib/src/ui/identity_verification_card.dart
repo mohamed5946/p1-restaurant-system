@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../contracts/gateways.dart';
 import '../formatting/p1_formatters.dart';
+import 'external_launcher.dart';
 import 'qadora_brand.dart';
 
 /// Mandatory 6-Digit Identity Verification Card in Qadora Purple & Gold:
@@ -11,7 +12,10 @@ import 'qadora_brand.dart';
 /// - 6 numeric digit boxes (Western digits 0-9)
 /// - Auto-advance on digit input, clipboard paste distributes across all 6 boxes
 /// - Verify button enabled ONLY when all 6 digits are complete
-/// - Never displays demo OTP hints in production UI
+/// - Demo OTP code is displayed ONLY in test mode: server test response
+///   AND a test build (`--dart-define=QADORA_TEST_MODE=true`); production
+///   builds can never render it (see OtpChallengeResponse.visibleDemoCode)
+/// - Reverse-WhatsApp deep link when the server provides number+challenge
 /// - Correct = green state displaying "Identity verified"
 /// - Incorrect = red state, clears digits, horizontal shake, remaining attempts & lockout countdown
 class IdentityVerificationCard extends StatefulWidget {
@@ -21,6 +25,13 @@ class IdentityVerificationCard extends StatefulWidget {
   final VoidCallback? onRequestNewCode;
   final VoidCallback? onVerifiedSuccess;
 
+  /// Latest OTP challenge from the server (channel / test code / WhatsApp).
+  final OtpChallengeResponse? challenge;
+
+  /// Preferred request path: returns the fresh challenge so the card can
+  /// show the test code / WhatsApp action without extra plumbing.
+  final Future<OtpChallengeResponse?> Function()? onRequestChallenge;
+
   const IdentityVerificationCard({
     super.key,
     this.titleAr = 'تحقق من الهوية',
@@ -28,6 +39,8 @@ class IdentityVerificationCard extends StatefulWidget {
     required this.onVerifyCode,
     this.onRequestNewCode,
     this.onVerifiedSuccess,
+    this.challenge,
+    this.onRequestChallenge,
   });
 
   @override
@@ -50,14 +63,42 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
   int _lockedSecondsRemaining = 0;
   String? _statusMessage;
   Timer? _lockTimer;
+  OtpChallengeResponse? _challenge;
+  bool _requestingCode = false;
 
   @override
   void initState() {
     super.initState();
+    _challenge = widget.challenge;
     _shakeCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 420),
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant IdentityVerificationCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.challenge != null && widget.challenge != oldWidget.challenge) {
+      _challenge = widget.challenge;
+    }
+  }
+
+  Future<void> _requestNewCode() async {
+    if (_requestingCode || _locked) return;
+    if (widget.onRequestChallenge != null) {
+      setState(() => _requestingCode = true);
+      try {
+        final fresh = await widget.onRequestChallenge!();
+        if (mounted && fresh != null) {
+          setState(() => _challenge = fresh);
+        }
+      } finally {
+        if (mounted) setState(() => _requestingCode = false);
+      }
+    } else {
+      widget.onRequestNewCode?.call();
+    }
   }
 
   @override
@@ -201,6 +242,106 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
     }
   }
 
+  Widget _buildChannelSection() {
+    final challenge = _challenge;
+    final demoCode = challenge?.visibleDemoCode();
+    if (demoCode != null) {
+      return Container(
+        key: const ValueKey<String>('otp_demo_code_box'),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        decoration: BoxDecoration(
+          color: QadoraPalette.goldWash,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: QadoraPalette.gold, width: 1.4),
+        ),
+        child: Column(
+          children: [
+            const Text(
+              'وضع التجربة فقط — كود التحقق:',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: QadoraPalette.goldInk,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Text(
+                P1Formatters.toWesternDigits(demoCode),
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 6,
+                  color: QadoraPalette.goldInk,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: (_locked || _verified)
+                  ? null
+                  : () => _distributePastedDigits(demoCode),
+              child: const Text(
+                'ملء الكود تلقائيًا',
+                style: TextStyle(fontWeight: FontWeight.w900),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (challenge != null && challenge.hasReverseWhatsapp) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'لإثبات ملكية رقمك: اضغط الزر وسيفتح واتساب برسالة جاهزة ترسلها من رقمك إلى رقم قدورة، ثم أدخل الكود الذي يصلك.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12.5, color: QadoraPalette.mutedInk, height: 1.4),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            key: const ValueKey<String>('otp_whatsapp_btn'),
+            onPressed: (_locked || _verified)
+                ? null
+                : () => ExternalLauncher.openWhatsApp(
+                      number: challenge.whatsappNumber!,
+                      message: challenge.whatsappMessage ??
+                          'كود تحقق قدورة',
+                    ),
+            icon: const Icon(Icons.chat_rounded, size: 18),
+            label: const Text(
+              'إرسال عبر واتساب من رقمي',
+              style: TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      );
+    }
+    final channel = challenge?.channel;
+    final String note;
+    if (channel == 'sms') {
+      note = 'سيصلك الكود برسالة SMS على رقمك المسجل.';
+    } else if (channel == 'whatsapp') {
+      note = 'سيصلك الكود عبر واتساب على رقمك المسجل.';
+    } else if (challenge != null) {
+      note =
+          'قناة إرسال الكود غير مفعلة بعد في هذا الوضع — جرّب طلب كود جديد أو تواصل مع إدارة قدورة.';
+    } else {
+      note = 'اطلب كود تحقق جديد وسيظهر هنا مكان استلامه.';
+    }
+    return Text(
+      note,
+      textAlign: TextAlign.center,
+      style: const TextStyle(
+        fontSize: 12.5,
+        color: QadoraPalette.mutedInk,
+        height: 1.4,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final borderColor = _verified
@@ -289,7 +430,9 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                     height: 1.4,
                   ),
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 14),
+                _buildChannelSection(),
+                const SizedBox(height: 14),
 
                 // 6 Western-digit boxes (LTR order left-to-right for digits!)
                 Directionality(
@@ -478,10 +621,13 @@ class _IdentityVerificationCardState extends State<IdentityVerificationCard>
                           ),
                   ),
                 ),
-                if (widget.onRequestNewCode != null && !_verified) ...[
+                if ((widget.onRequestNewCode != null ||
+                        widget.onRequestChallenge != null) &&
+                    !_verified) ...[
                   const SizedBox(height: 8),
                   TextButton(
-                    onPressed: _locked ? null : widget.onRequestNewCode,
+                    onPressed:
+                        (_locked || _requestingCode) ? null : _requestNewCode,
                     child: const Text(
                       'إرسال كود تحقق جديد',
                       style: TextStyle(

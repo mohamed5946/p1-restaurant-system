@@ -29,6 +29,26 @@ export class OrderRepository {
     this.stateMachine = new OrderStateMachine();
   }
 
+  /** One query for the items of many orders (kills the old N+1 pattern). */
+  private async itemsByOrderId(
+    orderIds: readonly string[],
+  ): Promise<Map<string, Array<Record<string, unknown>>>> {
+    const map = new Map<string, Array<Record<string, unknown>>>();
+    if (orderIds.length === 0) return map;
+    const placeholders = orderIds.map(() => '?').join(', ');
+    const rows = await this.db.queryAll<Record<string, unknown>>(
+      `SELECT * FROM order_items WHERE order_id IN (${placeholders}) ORDER BY id ASC`,
+      [...orderIds],
+    );
+    for (const row of rows) {
+      const key = String(row.order_id);
+      const list = map.get(key) ?? [];
+      list.push(row);
+      map.set(key, list);
+    }
+    return map;
+  }
+
   async createOrder(params: {
     readonly customer: UserRecord;
     readonly idempotencyKey: string;
@@ -274,14 +294,16 @@ export class OrderRepository {
 
     this.assertCanViewOrder(raw, viewer);
 
-    const items = await this.db.queryAll<Record<string, unknown>>(
-      'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
-      [orderId],
-    );
-    const audits = await this.db.queryAll<Record<string, unknown>>(
-      'SELECT * FROM order_audit_logs WHERE order_id = ? ORDER BY created_at ASC',
-      [orderId],
-    );
+    const [items, audits] = await Promise.all([
+      this.db.queryAll<Record<string, unknown>>(
+        'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
+        [orderId],
+      ),
+      this.db.queryAll<Record<string, unknown>>(
+        'SELECT * FROM order_audit_logs WHERE order_id = ? ORDER BY created_at ASC',
+        [orderId],
+      ),
+    ]);
 
     const sanitized = sanitizeOrderForRole(raw, viewer.role, nowMs, viewer.id);
     let receipt: ThermalReceiptPayload | null = null;
@@ -373,18 +395,11 @@ export class OrderRepository {
       sqlParams,
     );
 
-    const out: Array<Record<string, unknown>> = [];
-    for (const r of rows) {
-      const items = await this.db.queryAll<Record<string, unknown>>(
-        'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
-        [String(r.id)],
-      );
-      out.push({
-        ...sanitizeOrderForRole(r, params.viewer.role, nowMs, params.viewer.id),
-        items,
-      });
-    }
-    return out;
+    const itemsMap = await this.itemsByOrderId(rows.map((r) => String(r.id)));
+    return rows.map((r) => ({
+      ...sanitizeOrderForRole(r, params.viewer.role, nowMs, params.viewer.id),
+      items: itemsMap.get(String(r.id)) ?? [],
+    }));
   }
 
   /**
@@ -829,7 +844,13 @@ export class OrderRepository {
       [nowMs],
     );
 
-    const branches = await this.catalog.listBranches();
+    if (pendingRows.length === 0) {
+      return { overdueOrders: [], autoTransferredIds: [] };
+    }
+    const needsTransferCheck = pendingRows.some(
+      (row) => nowMs - Number(row.accept_deadline_at) >= params.autoTransferAfterMs,
+    );
+    const branches = needsTransferCheck ? await this.catalog.listBranches() : [];
     const autoTransferredIds: string[] = [];
 
     for (const row of pendingRows) {
@@ -868,14 +889,18 @@ export class OrderRepository {
       }
     }
 
-    const remainingOverdue = await this.db.queryAll<Record<string, unknown>>(
-      `SELECT o.*, b.name_ar AS branch_name_ar
-       FROM orders o
-       JOIN branches b ON b.id = o.branch_id
-       WHERE o.status = 'pending_acceptance' AND o.accept_deadline_at < ?
-       ORDER BY o.accept_deadline_at ASC`,
-      [nowMs],
-    );
+    // Only re-query when a transfer actually changed the pending set.
+    const remainingOverdue =
+      autoTransferredIds.length === 0
+        ? pendingRows
+        : await this.db.queryAll<Record<string, unknown>>(
+            `SELECT o.*, b.name_ar AS branch_name_ar
+             FROM orders o
+             JOIN branches b ON b.id = o.branch_id
+             WHERE o.status = 'pending_acceptance' AND o.accept_deadline_at < ?
+             ORDER BY o.accept_deadline_at ASC`,
+            [nowMs],
+          );
 
     return {
       overdueOrders: remainingOverdue.map((r) =>
@@ -909,22 +934,15 @@ export class OrderRepository {
        ORDER BY o.ready_at ASC`,
     );
 
-    const enriched: Array<Record<string, unknown>> = [];
-    for (const r of rows) {
-      const pickupDistanceKm =
+    const itemsMap = await this.itemsByOrderId(rows.map((r) => String(r.id)));
+    const enriched: Array<Record<string, unknown>> = rows.map((r) => ({
+      ...sanitizeOrderForRole(r, 'courier', nowMs, params.courier.id),
+      pickupDistanceKm:
         typeof cLat === 'number' && typeof cLng === 'number'
           ? haversineDistanceKm(cLat, cLng, Number(r.branch_lat), Number(r.branch_lng))
-          : Number(r.distance_km ?? 1.5);
-      const items = await this.db.queryAll<Record<string, unknown>>(
-        'SELECT * FROM order_items WHERE order_id = ?',
-        [String(r.id)],
-      );
-      enriched.push({
-        ...sanitizeOrderForRole(r, 'courier', nowMs, params.courier.id),
-        pickupDistanceKm,
-        items,
-      });
-    }
+          : Number(r.distance_km ?? 1.5),
+      items: itemsMap.get(String(r.id)) ?? [],
+    }));
 
     enriched.sort((a, b) => Number(a.pickupDistanceKm) - Number(b.pickupDistanceKm));
     return enriched;
@@ -1324,23 +1342,24 @@ export class OrderRepository {
 
   async getCourierCashSummary(courier: UserRecord): Promise<Record<string, unknown>> {
     // Strictly status = 'delivered' only! Failed/returned orders NEVER enter cash custody.
-    const unsettledOrders = await this.db.queryAll<Record<string, unknown>>(
-      `SELECT id, order_number, customer_name, delivery_area, total_piasters, delivered_at
-       FROM orders
-       WHERE courier_id = ? AND status = 'delivered' AND settled_id IS NULL
-       ORDER BY delivered_at DESC`,
-      [courier.id],
-    );
+    const [unsettledOrders, settlements] = await Promise.all([
+      this.db.queryAll<Record<string, unknown>>(
+        `SELECT id, order_number, customer_name, delivery_area, total_piasters, delivered_at
+         FROM orders
+         WHERE courier_id = ? AND status = 'delivered' AND settled_id IS NULL
+         ORDER BY delivered_at DESC`,
+        [courier.id],
+      ),
+      this.db.queryAll<Record<string, unknown>>(
+        'SELECT * FROM courier_settlements WHERE courier_id = ? ORDER BY created_at DESC LIMIT 30',
+        [courier.id],
+      ),
+    ]);
 
     let unsettledCashPiasters = 0;
     for (const o of unsettledOrders) {
       unsettledCashPiasters += Number(o.total_piasters);
     }
-
-    const settlements = await this.db.queryAll<Record<string, unknown>>(
-      'SELECT * FROM courier_settlements WHERE courier_id = ? ORDER BY created_at DESC LIMIT 30',
-      [courier.id],
-    );
 
     return {
       unsettledOrdersCount: unsettledOrders.length,
@@ -1405,44 +1424,88 @@ export class OrderRepository {
   }
 
   async getOwnerDashboard(nowMs: number = Date.now()): Promise<Record<string, unknown>> {
-    const branches = await this.catalog.listBranches();
     // Midnight of the current day (Cairo UTC+2 aligned)
     const cairoOffsetMs = 2 * 60 * 60 * 1000;
     const dayStartMs =
       Math.floor((nowMs + cairoOffsetMs) / (24 * 60 * 60 * 1000)) * (24 * 60 * 60 * 1000) -
       cairoOffsetMs;
 
-    const totals = await this.db.queryFirst<Record<string, unknown>>(
-      `SELECT
-         COUNT(1) AS total_orders,
-         COALESCE(SUM(CASE WHEN created_at >= ? AND status != 'cancelled' THEN 1 ELSE 0 END), 0) AS today_orders,
-         COALESCE(SUM(CASE WHEN status NOT IN ('cancelled', 'returning_to_branch', 'returned_to_branch') THEN total_piasters ELSE 0 END), 0) AS gross_sales_piasters,
-         COALESCE(SUM(CASE WHEN status = 'delivered' THEN total_piasters ELSE 0 END), 0) AS delivered_sales_piasters,
-         COALESCE(SUM(CASE WHEN created_at >= ? AND status = 'delivered' THEN total_piasters ELSE 0 END), 0) AS today_delivered_sales_piasters,
-         COALESCE(SUM(CASE WHEN status = 'pending_acceptance' THEN 1 ELSE 0 END), 0) AS pending_count,
-         COALESCE(SUM(CASE WHEN status = 'preparing' THEN 1 ELSE 0 END), 0) AS preparing_count,
-         COALESCE(SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END), 0) AS ready_count,
-         COALESCE(SUM(CASE WHEN status = 'out_for_delivery' THEN 1 ELSE 0 END), 0) AS out_for_delivery_count,
-         COALESCE(SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END), 0) AS delivered_count,
-         COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelled_count,
-         COALESCE(SUM(CASE WHEN status = 'returning_to_branch' THEN 1 ELSE 0 END), 0) AS returning_count,
-         COALESCE(SUM(CASE WHEN status = 'returned_to_branch' THEN 1 ELSE 0 END), 0) AS returned_count,
-         AVG(CASE WHEN accepted_at IS NOT NULL AND accepted_at >= created_at THEN (accepted_at - created_at) / 60000.0 ELSE NULL END) AS avg_accept_minutes
-       FROM orders`,
-      [dayStartMs, dayStartMs],
-    );
+    // All dashboard reads are independent: one parallel round-trip batch
+    // instead of ~8 sequential D1 queries (the old 1.5s dashboard).
+    const [
+      branches,
+      totals,
+      branchSales,
+      overdueOrders,
+      failedAndReturnedOrders,
+      pendingPriceOverrides,
+      recentAudits,
+      recentSettlements,
+    ] = await Promise.all([
+      this.catalog.listBranches(),
+      this.db.queryFirst<Record<string, unknown>>(
+        `SELECT
+           COUNT(1) AS total_orders,
+           COALESCE(SUM(CASE WHEN created_at >= ? AND status != 'cancelled' THEN 1 ELSE 0 END), 0) AS today_orders,
+           COALESCE(SUM(CASE WHEN status NOT IN ('cancelled', 'returning_to_branch', 'returned_to_branch') THEN total_piasters ELSE 0 END), 0) AS gross_sales_piasters,
+           COALESCE(SUM(CASE WHEN status = 'delivered' THEN total_piasters ELSE 0 END), 0) AS delivered_sales_piasters,
+           COALESCE(SUM(CASE WHEN created_at >= ? AND status = 'delivered' THEN total_piasters ELSE 0 END), 0) AS today_delivered_sales_piasters,
+           COALESCE(SUM(CASE WHEN status = 'pending_acceptance' THEN 1 ELSE 0 END), 0) AS pending_count,
+           COALESCE(SUM(CASE WHEN status = 'preparing' THEN 1 ELSE 0 END), 0) AS preparing_count,
+           COALESCE(SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END), 0) AS ready_count,
+           COALESCE(SUM(CASE WHEN status = 'out_for_delivery' THEN 1 ELSE 0 END), 0) AS out_for_delivery_count,
+           COALESCE(SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END), 0) AS delivered_count,
+           COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelled_count,
+           COALESCE(SUM(CASE WHEN status = 'returning_to_branch' THEN 1 ELSE 0 END), 0) AS returning_count,
+           COALESCE(SUM(CASE WHEN status = 'returned_to_branch' THEN 1 ELSE 0 END), 0) AS returned_count,
+           AVG(CASE WHEN accepted_at IS NOT NULL AND accepted_at >= created_at THEN (accepted_at - created_at) / 60000.0 ELSE NULL END) AS avg_accept_minutes
+         FROM orders`,
+        [dayStartMs, dayStartMs],
+      ),
+      this.db.queryAll<Record<string, unknown>>(
+        `SELECT branch_id,
+                COUNT(1) AS orders_count,
+                COALESCE(SUM(CASE WHEN created_at >= ? AND status != 'cancelled' THEN 1 ELSE 0 END), 0) AS today_orders_count,
+                COALESCE(SUM(CASE WHEN status = 'delivered' THEN total_piasters ELSE 0 END), 0) AS delivered_revenue_piasters,
+                COALESCE(SUM(CASE WHEN status NOT IN ('cancelled', 'returning_to_branch', 'returned_to_branch') THEN total_piasters ELSE 0 END), 0) AS revenue_piasters,
+                COALESCE(SUM(CASE WHEN status = 'returning_to_branch' THEN 1 ELSE 0 END), 0) AS returning_orders_count
+         FROM orders
+         GROUP BY branch_id`,
+        [dayStartMs],
+      ),
+      this.db.queryAll<Record<string, unknown>>(
+        `SELECT o.*, b.name_ar AS branch_name_ar
+         FROM orders o
+         JOIN branches b ON b.id = o.branch_id
+         WHERE o.status = 'pending_acceptance' AND o.accept_deadline_at < ?
+         ORDER BY o.accept_deadline_at ASC
+         LIMIT 50`,
+        [nowMs],
+      ),
+      this.db.queryAll<Record<string, unknown>>(
+        `SELECT o.id, o.order_number, o.status, o.customer_name, o.branch_id, b.name_ar AS branch_name_ar,
+                o.courier_name, o.total_piasters, o.failure_reason, o.failure_note,
+                o.failed_at, o.returned_confirmed_at, o.returned_confirmed_by
+         FROM orders o
+         JOIN branches b ON b.id = o.branch_id
+         WHERE o.status IN ('returning_to_branch', 'returned_to_branch')
+         ORDER BY o.updated_at DESC
+         LIMIT 30`,
+      ),
+      this.catalog.listPendingPriceOverrides(),
+      this.db.queryAll<Record<string, unknown>>(
+        `SELECT a.id, a.order_id, a.actor_id, a.actor_role, a.action, a.from_status, a.to_status,
+                a.from_branch_id, a.to_branch_id, a.reason, a.created_at, o.order_number
+         FROM order_audit_logs a
+         JOIN orders o ON o.id = a.order_id
+         ORDER BY a.created_at DESC
+         LIMIT 30`,
+      ),
+      this.db.queryAll<Record<string, unknown>>(
+        'SELECT * FROM courier_settlements ORDER BY created_at DESC LIMIT 20',
+      ),
+    ]);
 
-    const branchSales = await this.db.queryAll<Record<string, unknown>>(
-      `SELECT branch_id,
-              COUNT(1) AS orders_count,
-              COALESCE(SUM(CASE WHEN created_at >= ? AND status != 'cancelled' THEN 1 ELSE 0 END), 0) AS today_orders_count,
-              COALESCE(SUM(CASE WHEN status = 'delivered' THEN total_piasters ELSE 0 END), 0) AS delivered_revenue_piasters,
-              COALESCE(SUM(CASE WHEN status NOT IN ('cancelled', 'returning_to_branch', 'returned_to_branch') THEN total_piasters ELSE 0 END), 0) AS revenue_piasters,
-              COALESCE(SUM(CASE WHEN status = 'returning_to_branch' THEN 1 ELSE 0 END), 0) AS returning_orders_count
-       FROM orders
-       GROUP BY branch_id`,
-      [dayStartMs],
-    );
     const salesMap = new Map<
       string,
       {
@@ -1462,38 +1525,6 @@ export class OrderRepository {
         returningOrdersCount: Number(row.returning_orders_count),
       });
     }
-
-    const overdueOrders = await this.db.queryAll<Record<string, unknown>>(
-      `SELECT o.*, b.name_ar AS branch_name_ar
-       FROM orders o
-       JOIN branches b ON b.id = o.branch_id
-       WHERE o.status = 'pending_acceptance' AND o.accept_deadline_at < ?
-       ORDER BY o.accept_deadline_at ASC`,
-      [nowMs],
-    );
-
-    const failedAndReturnedOrders = await this.db.queryAll<Record<string, unknown>>(
-      `SELECT o.id, o.order_number, o.status, o.customer_name, o.branch_id, b.name_ar AS branch_name_ar,
-              o.courier_name, o.total_piasters, o.failure_reason, o.failure_note,
-              o.failed_at, o.returned_confirmed_at, o.returned_confirmed_by
-       FROM orders o
-       JOIN branches b ON b.id = o.branch_id
-       WHERE o.status IN ('returning_to_branch', 'returned_to_branch')
-       ORDER BY o.updated_at DESC
-       LIMIT 30`,
-    );
-
-    const pendingPriceOverrides = await this.catalog.listPendingPriceOverrides();
-    const recentAudits = await this.db.queryAll<Record<string, unknown>>(
-      `SELECT a.*, o.order_number
-       FROM order_audit_logs a
-       JOIN orders o ON o.id = a.order_id
-       ORDER BY a.created_at DESC
-       LIMIT 50`,
-    );
-    const recentSettlements = await this.db.queryAll<Record<string, unknown>>(
-      'SELECT * FROM courier_settlements ORDER BY created_at DESC LIMIT 20',
-    );
 
     const dailyCapacityTarget = branches.reduce((acc, b) => acc + b.maxActiveOrders * 20, 0);
     const activeBranchesCount = branches.filter((b) => b.isOpen).length;

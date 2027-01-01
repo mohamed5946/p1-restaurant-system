@@ -42,6 +42,8 @@ class ProfileTab extends StatelessWidget {
           titleAr: 'توثيق هوية حساب العميل — قدورة',
           subtitleAr: 'أدخل كود التحقق المكون من 6 أرقام لتوثيق رقم موبايلك',
           onVerifyCode: (code) => vm.verifyIdentityOtp(code),
+          challenge: vm.lastOtpChallenge,
+          onRequestChallenge: () => vm.requestIdentityOtp(),
           onVerifiedSuccess: () {
             Future<void>.delayed(const Duration(milliseconds: 800), () {
               if (ctx.mounted) Navigator.of(ctx).pop();

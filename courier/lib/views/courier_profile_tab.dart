@@ -33,9 +33,8 @@ class CourierProfileTab extends StatelessWidget {
                     'أدخل كود التحقق المكون من 6 أرقام المرسل لرقم ${viewModel.currentUser?.phone ?? ""}',
                   ),
                   onVerifyCode: viewModel.verifyIdentityOtp,
-                  onRequestNewCode: () {
-                    viewModel.requestIdentityOtp();
-                  },
+                  challenge: viewModel.lastOtpChallenge,
+                  onRequestChallenge: viewModel.requestIdentityOtp,
                 ),
               ),
             );

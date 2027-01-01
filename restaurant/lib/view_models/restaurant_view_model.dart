@@ -18,11 +18,19 @@ class RestaurantViewModel extends ChangeNotifier {
   final bool enableAutoPolling;
   final Duration pollingInterval;
 
-  Timer? _pollTimer;
-  bool _pollInFlight = false;
   bool _disposed = false;
-  int _lastEventSeq = 0;
-  bool _eventCursorInitialized = false;
+
+  /// Live WebSocket sync replacing the old 6-second polling timer.
+  RealtimeSyncController? _realtime;
+  late final PushTokenRegistrar pushRegistrar = PushTokenRegistrar(
+    gateway: eventsGateway,
+    logger: logger,
+  );
+  OtpChallengeResponse? _lastOtpChallenge;
+
+  RealtimeConnectionState get realtimeState =>
+      _realtime?.state ?? RealtimeConnectionState.disconnected;
+  OtpChallengeResponse? get lastOtpChallenge => _lastOtpChallenge;
 
   bool _isLoggingIn = false;
   bool _rememberMe = true;
@@ -237,17 +245,51 @@ class RestaurantViewModel extends ChangeNotifier {
   bool isMenuItemBusy(String itemId) => _busyMenuItemIds.contains(itemId);
 
   Future<void> bootstrap() async {
-    try {
-      _branches = await branchGateway.listBranches();
-    } catch (_) {}
-
+    // Instant paint from cache (branches/dashboard/orders/menu), then the
+    // network refresh replaces it — dashboard never waits on the server.
+    await _loadCachedSnapshots();
+    _notify();
     if (!isLoggedIn) {
+      try {
+        _branches = await branchGateway.listBranches();
+      } catch (_) {}
       _notify();
       return;
     }
     _syncBranchDefaultsFromUser();
     await refreshAll(silent: false);
     _startPollingIfEnabled();
+  }
+
+  Future<void> _loadCachedSnapshots() async {
+    try {
+      final branchGw = branchGateway;
+      if (branchGw is RemoteBranchGateway) {
+        final cachedBranches = await branchGw.loadCachedBranches();
+        if (cachedBranches != null && cachedBranches.isNotEmpty) {
+          _branches = cachedBranches;
+        }
+        _syncBranchDefaultsFromUser();
+        final cachedOrders = await branchGw.loadCachedBranchOrders(
+          branchId: selectedOrderBranchScope,
+        );
+        if (cachedOrders != null && cachedOrders.isNotEmpty) {
+          _mergeOrdersPreservingDetail(cachedOrders);
+        }
+        final manageId = effectiveManageBranchId;
+        if (manageId != null) {
+          final cachedMenu = await branchGw.loadCachedBranchFullMenu(manageId);
+          if (cachedMenu != null) _menuBundle = cachedMenu;
+        }
+      }
+      final ownerGw = ownerGateway;
+      if (isOwner && ownerGw is RemoteOwnerAdminGateway) {
+        final cachedDashboard = await ownerGw.loadCachedDashboard();
+        if (cachedDashboard != null) _ownerDashboard = cachedDashboard;
+      }
+    } catch (_) {
+      // Cache is an optimisation only; network refresh follows regardless.
+    }
   }
 
   void clearOtpRequirementFlag() {
@@ -330,7 +372,6 @@ class RestaurantViewModel extends ChangeNotifier {
       await serverConfig.saveSession(session, persist: _rememberMe);
       _ownerIdentityVerified = session.user.isSensitiveSessionActive();
       _currentTabIndex = 0;
-      _eventCursorInitialized = false;
       _syncBranchDefaultsFromUser();
       _isLoggingIn = false;
       _notify();
@@ -392,7 +433,8 @@ class RestaurantViewModel extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    _stopPolling();
+    await pushRegistrar.unregisterOnLogout();
+    await _realtime?.stop(resetCursor: true);
     _orders = const <OrderModel>[];
     _menuBundle = null;
     _adminItems = const <MenuItemModel>[];
@@ -404,8 +446,6 @@ class RestaurantViewModel extends ChangeNotifier {
     _bannerSuccessAr = null;
     _ownerIdentityVerified = false;
     _requiresOtpPrompt = false;
-    _eventCursorInitialized = false;
-    _lastEventSeq = 0;
     await serverConfig.clearSession();
     _notify();
   }
@@ -456,8 +496,14 @@ class RestaurantViewModel extends ChangeNotifier {
     }
 
     try {
-      final fetchedBranches = await branchGateway.listBranches();
-      _branches = fetchedBranches;
+      // Independent requests in parallel: branches + orders first (menu
+      // needs the manage-branch id, owner bundle needs it too).
+      final firstWave = await Future.wait<Object>(<Future<Object>>[
+        branchGateway.listBranches(),
+        branchGateway.listBranchOrders(branchId: selectedOrderBranchScope),
+      ]);
+      _branches = firstWave[0] as List<BranchModel>;
+      _mergeOrdersPreservingDetail(firstWave[1] as List<OrderModel>);
       if (_selectedManageBranchId == null && _branches.isNotEmpty) {
         _selectedManageBranchId = currentUser?.branchId ?? _branches.first.id;
       }
@@ -465,29 +511,26 @@ class RestaurantViewModel extends ChangeNotifier {
       if (manageBranch != null) {
         spooler.syncFromBranch(manageBranch);
       }
+      _notify(); // orders visible before menu/dashboard finish
 
-      final fetchedOrders = await branchGateway.listBranchOrders(
-        branchId: selectedOrderBranchScope,
-      );
-      _mergeOrdersPreservingDetail(fetchedOrders);
-
-      if (effectiveManageBranchId != null) {
-        _menuBundle = await branchGateway.fetchBranchFullMenu(
-          effectiveManageBranchId!,
-        );
-      }
-
+      final manageId = effectiveManageBranchId;
+      final secondWave = await Future.wait<Object?>(<Future<Object?>>[
+        if (manageId != null)
+          branchGateway.fetchBranchFullMenu(manageId)
+        else
+          Future<Object?>.value(null),
+        if (isOwner) ownerGateway.fetchDashboard(),
+        if (isOwner) ownerGateway.listAdminMenuItems(branchId: manageId),
+        if (isOwner) ownerGateway.listStaffAccounts(),
+      ]);
+      final menu = secondWave[0];
+      if (menu is BranchMenuBundle) _menuBundle = menu;
       if (isOwner) {
-        final results = await Future.wait<Object>(<Future<Object>>[
-          ownerGateway.fetchDashboard(),
-          ownerGateway.listAdminMenuItems(branchId: effectiveManageBranchId),
-          ownerGateway.listStaffAccounts(),
-        ]);
-        _ownerDashboard = results[0] as OwnerDashboardModel;
-        final catalogBundle = results[1] as AdminCatalogBundle;
+        _ownerDashboard = secondWave[1] as OwnerDashboardModel;
+        final catalogBundle = secondWave[2] as AdminCatalogBundle;
         _adminCategories = catalogBundle.categories;
         _adminItems = catalogBundle.items;
-        _staffAccounts = results[2] as List<UserModel>;
+        _staffAccounts = secondWave[3] as List<UserModel>;
       }
     } on ApiException catch (e) {
       if (!silent) {
@@ -1122,6 +1165,7 @@ class RestaurantViewModel extends ChangeNotifier {
         phone: user.phone,
         purpose: 'owner_admin_approval',
       );
+      _lastOtpChallenge = challenge;
       _notify();
       return challenge;
     } on ApiException catch (e) {
@@ -1268,15 +1312,18 @@ class RestaurantViewModel extends ChangeNotifier {
   }
 
   Future<void> _reloadAdminCatalogAndMenu() async {
-    if (effectiveManageBranchId != null) {
-      _menuBundle = await branchGateway.fetchBranchFullMenu(
-        effectiveManageBranchId!,
-      );
-    }
+    final manageId = effectiveManageBranchId;
+    final results = await Future.wait<Object?>(<Future<Object?>>[
+      if (manageId != null)
+        branchGateway.fetchBranchFullMenu(manageId)
+      else
+        Future<Object?>.value(null),
+      if (isOwner) ownerGateway.listAdminMenuItems(branchId: manageId),
+    ]);
+    final menu = results[0];
+    if (menu is BranchMenuBundle) _menuBundle = menu;
     if (isOwner) {
-      final bundle = await ownerGateway.listAdminMenuItems(
-        branchId: effectiveManageBranchId,
-      );
+      final bundle = results[1] as AdminCatalogBundle;
       _adminCategories = bundle.categories;
       _adminItems = bundle.items;
     }
@@ -1305,10 +1352,12 @@ class RestaurantViewModel extends ChangeNotifier {
 
   Future<void> _refreshQuietBranchesAndDashboard() async {
     try {
-      _branches = await branchGateway.listBranches();
-      if (isOwner) {
-        _ownerDashboard = await ownerGateway.fetchDashboard();
-      }
+      final results = await Future.wait<Object?>(<Future<Object?>>[
+        branchGateway.listBranches(),
+        if (isOwner) ownerGateway.fetchDashboard(),
+      ]);
+      _branches = results[0] as List<BranchModel>;
+      if (isOwner) _ownerDashboard = results[1] as OwnerDashboardModel;
       _notify();
     } catch (_) {}
   }
@@ -1432,51 +1481,46 @@ class RestaurantViewModel extends ChangeNotifier {
         .toList();
   }
 
+  /// Name kept for call-site compatibility; this now starts the live
+  /// WebSocket (events/feed only for catch-up), never a polling timer.
   void _startPollingIfEnabled() {
-    _stopPolling();
-    if (!enableAutoPolling || !isLoggedIn) {
+    if (!enableAutoPolling || !isLoggedIn || eventsGateway == null) {
       return;
     }
-    _pollTimer = Timer.periodic(pollingInterval, (_) async {
-      if (_disposed || !isLoggedIn || _pollInFlight) {
-        return;
-      }
-      _pollInFlight = true;
-      try {
-        await _syncViaRealtimeFeedOrFallback();
-      } finally {
-        _pollInFlight = false;
-      }
-    });
+    _realtime ??= RealtimeSyncController(
+      config: serverConfig,
+      eventsGateway: eventsGateway,
+      logger: logger,
+      onEvents: _onRealtimeEvents,
+    )..addListener(_notify);
+    unawaited(_realtime!.start());
+    unawaited(QadoraLocalAlerts.requestPermission());
   }
 
-  Future<void> _syncViaRealtimeFeedOrFallback() async {
-    final gw = eventsGateway;
-    if (gw == null) {
-      await refreshAll(silent: true);
-      return;
-    }
-    try {
-      final feed = await gw.fetchEventsFeed(sinceSeq: _lastEventSeq);
-      if (!_eventCursorInitialized) {
-        _lastEventSeq = feed.latestSeq;
-        _eventCursorInitialized = true;
-        return;
-      }
-      if (feed.events.isNotEmpty) {
-        _lastEventSeq = feed.latestSeq;
-        final latest = feed.events.last;
-        unawaited(QadoraAlertCue.play(latest.soundKey));
-        await refreshAll(silent: true);
-      } else if (feed.latestSeq > _lastEventSeq) {
-        _lastEventSeq = feed.latestSeq;
-      }
-    } catch (_) {}
+  Future<void> _onRealtimeEvents(
+    List<RealtimeEventModel> events, {
+    required bool isCatchUp,
+  }) async {
+    final newOrder = events.any(
+      (e) =>
+          e.eventType.contains('created') ||
+          e.eventType.contains('new_order') ||
+          e.eventType == 'order.pending_acceptance',
+    );
+    await refreshAll(silent: true);
+    final latest = events.last;
+    await QadoraLocalAlerts.showUrgent(
+      titleAr: latest.titleAr.isEmpty
+          ? (newOrder ? 'قدورة — طلب جديد بانتظار القبول' : 'قدورة — تحديث طلب')
+          : latest.titleAr,
+      bodyAr: latest.bodyAr,
+      soundKey: newOrder ? 'urgent_order' : latest.soundKey,
+      orderId: latest.orderId,
+    );
   }
 
   void _stopPolling() {
-    _pollTimer?.cancel();
-    _pollTimer = null;
+    unawaited(_realtime?.stop() ?? Future<void>.value());
   }
 
   void _onServerConfigChanged() {

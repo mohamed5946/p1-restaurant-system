@@ -13,32 +13,62 @@ import { CatalogRepository } from './repositories/catalog_repository.ts';
 import { OrderRepository } from './repositories/order_repository.ts';
 import { AuthValidationError, UserRepository } from './repositories/user_repository.ts';
 import {
+  constantTimeEqual,
   hashSimpleCode,
   signAuthToken,
   validateImageUpload,
   verifyAuthToken,
 } from './security/crypto.ts';
 import { SlidingWindowRateLimiter } from './security/rate_limiter.ts';
-import { PushEventService, type FcmPushEnvConfig } from './services/push_event_service.ts';
+import { AuditService } from './services/audit_service.ts';
+import type { FcmConfig, FetchFn } from './services/fcm_service.ts';
+import {
+  createOtpAdapter,
+  ReverseWhatsappOtpService,
+  type OtpConfig,
+} from './services/otp_service.ts';
+import {
+  PushEventService,
+  type RealtimePublisher,
+  type StoredRealtimeEvent,
+} from './services/push_event_service.ts';
 
 export interface AppConfig {
   readonly jwtSecret: string;
   readonly slaAcceptSeconds: number;
   readonly autoTransferSeconds: number;
   readonly demoOtpHint: boolean;
-  readonly allowedOrigin: string;
+  /** Legacy single origin; prefer allowedOrigins. Comma-separated list ok. */
+  readonly allowedOrigin?: string;
+  /** Browser origins allowed by CORS. Native apps send no Origin and need none. */
+  readonly allowedOrigins?: readonly string[];
+  /**
+   * 'production' locks demo OTP hint + demo seed off. Worker defaults this to
+   * 'production' when ENVIRONMENT is unset (fail closed); direct createApp
+   * callers (tests/local) default to 'development'.
+   */
+  readonly environment?: string;
+  /** Explicit trial mode: the ONLY way demo OTP hint may show in production. */
+  readonly trialMode?: boolean;
   readonly allowDemoSeed?: boolean;
   readonly seedPasscodePrefix?: string;
   readonly ownerBootstrapSecret?: string;
   readonly enforceSensitiveOtp?: boolean;
   readonly mediaBucket?: R2BucketLike;
-  readonly fcmConfig?: FcmPushEnvConfig;
+  readonly fcmConfig?: FcmConfig;
+  readonly otpConfig?: OtpConfig & { readonly whatsappAppSecret?: string };
+  /** Durable Object hub stub (worker injects); enables GET /realtime/ws. */
+  readonly realtimeHubStub?: { fetch(request: Request): Promise<Response> };
+  readonly realtimePublisher?: RealtimePublisher;
+  readonly waitUntil?: (promise: Promise<unknown>) => void;
+  readonly fetchFn?: FetchFn;
+  readonly passwordPbkdf2Iterations?: number;
 }
 
 const CORS_HEADERS: Readonly<Record<string, string>> = {
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Content-Type, Authorization, Idempotency-Key, If-None-Match, X-Client-App',
+    'Content-Type, Authorization, Idempotency-Key, If-None-Match, X-Client-App, X-Webhook-Secret',
   'Access-Control-Expose-Headers': 'ETag',
   'Access-Control-Max-Age': '86400',
 };
@@ -46,7 +76,7 @@ const CORS_HEADERS: Readonly<Record<string, string>> = {
 function jsonResponse(
   status: number,
   payload: Record<string, unknown>,
-  originHeader: string,
+  originHeader: string | null,
   extraHeaders: Readonly<Record<string, string>> = {},
 ): Response {
   return new Response(JSON.stringify(payload), {
@@ -58,12 +88,38 @@ function jsonResponse(
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'no-referrer',
       'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-      'Access-Control-Allow-Origin': originHeader,
+      'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      ...(originHeader
+        ? { 'Access-Control-Allow-Origin': originHeader, Vary: 'Origin' }
+        : {}),
       ...CORS_HEADERS,
       ...extraHeaders,
     },
   });
 }
+
+function notModifiedResponse(
+  etag: string,
+  originHeader: string | null,
+  cacheControl: string,
+): Response {
+  return new Response(null, {
+    status: 304,
+    headers: {
+      ETag: etag,
+      'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff',
+      ...(originHeader
+        ? { 'Access-Control-Allow-Origin': originHeader, Vary: 'Origin' }
+        : {}),
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+/** Public, short-lived cache for menu/branches/categories (ETag revalidated). */
+const PUBLIC_CACHE = 'public, max-age=30, stale-while-revalidate=120';
 
 async function parseJsonBody(req: Request): Promise<Record<string, unknown>> {
   const text = await req.text();
@@ -96,9 +152,45 @@ export function createApp(
   config: AppConfig,
   mediaOverride?: IMediaStorageAdapter,
 ) {
-  const users = new UserRepository(db);
+  const environment = (config.environment ?? 'development').trim().toLowerCase();
+  const isProduction = environment === 'production';
+  // Demo OTP hint: only with DEMO_OTP_HINT=true AND (non-production OR the
+  // explicit trial flag). Production alone can never leak a code.
+  const demoHintAllowed =
+    config.demoOtpHint === true && (!isProduction || config.trialMode === true);
+  const demoSeedAllowed = config.allowDemoSeed === true && !isProduction;
+  const allowedOrigins: readonly string[] =
+    config.allowedOrigins ??
+    (config.allowedOrigin ? config.allowedOrigin.split(',').map((o) => o.trim()).filter(Boolean) : []);
+
+  const users = new UserRepository(db, {
+    passwordIterations: config.passwordPbkdf2Iterations,
+  });
   const catalog = new CatalogRepository(db);
-  const pushEvents = new PushEventService(db, config.fcmConfig);
+  const audit = new AuditService(db);
+  const otpAdapter = createOtpAdapter(config.otpConfig, config.fetchFn);
+  const reverseOtp = new ReverseWhatsappOtpService(db, config.otpConfig ?? {});
+  const hubPublisher: RealtimePublisher | undefined =
+    config.realtimePublisher ??
+    (config.realtimeHubStub
+      ? {
+          publish: async (event: StoredRealtimeEvent) => {
+            await config.realtimeHubStub?.fetch(
+              new Request('https://realtime-hub.internal/publish', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(event),
+              }),
+            );
+          },
+        }
+      : undefined);
+  const pushEvents = new PushEventService(db, {
+    fcm: config.fcmConfig,
+    fetchFn: config.fetchFn,
+    realtimePublisher: hubPublisher,
+    waitUntil: config.waitUntil,
+  });
   const orders = new OrderRepository(db, catalog, pushEvents);
   const media = mediaOverride ?? new HybridMediaStorageAdapter(db, config.mediaBucket);
   const routing = new BranchRoutingService();
@@ -131,8 +223,31 @@ export function createApp(
 
   function requireSensitiveOtpIfEnabled(user: UserRecord, nowMs: number): void {
     if (enforceOtp) {
-      users.assertSensitiveActionVerified(user, nowMs);
+      try {
+        users.assertSensitiveActionVerified(user, nowMs);
+      } catch (err) {
+        void audit.record({
+          actorId: user.id,
+          actorRole: user.role,
+          action: 'sensitive_otp_denied',
+          nowMs,
+        });
+        throw err;
+      }
     }
+  }
+
+  /**
+   * CORS: native apps send no Origin and are unaffected. Browsers only get
+   * an Access-Control-Allow-Origin echo for explicitly configured origins;
+   * '*' is honoured only outside production. No wildcard fallback.
+   */
+  function resolveCorsOrigin(req: Request): string | null {
+    const requestOrigin = req.headers.get('Origin');
+    if (!requestOrigin) return null;
+    if (allowedOrigins.includes(requestOrigin)) return requestOrigin;
+    if (allowedOrigins.includes('*') && !isProduction) return '*';
+    return null;
   }
 
   async function enforceRateLimit(
@@ -140,7 +255,7 @@ export function createApp(
     subject: string,
     maxRequests: number,
     windowMs: number,
-    origin: string,
+    origin: string | null,
     nowMs: number,
   ): Promise<Response | null> {
     const decision = await rateLimiter.check(scope, subject, maxRequests, windowMs, nowMs);
@@ -172,16 +287,32 @@ export function createApp(
       const url = new URL(req.url);
       const path = url.pathname.replace(/\/+$/, '') || '/';
       const method = req.method.toUpperCase();
-      const origin = config.allowedOrigin || '*';
+      const origin = resolveCorsOrigin(req);
+      const clientIp = getClientIp(req);
+      const auditLog = (entry: {
+        actorId?: string | null;
+        actorRole?: string | null;
+        action: string;
+        targetType?: string | null;
+        targetId?: string | null;
+        branchId?: string | null;
+        meta?: Record<string, unknown>;
+      }): void => {
+        void audit.record({ ...entry, ip: clientIp, nowMs });
+      };
 
       if (method === 'OPTIONS') {
+        if (req.headers.get('Origin') && !origin) {
+          return jsonResponse(403, { ok: false, code: 'CORS_ORIGIN_DENIED', error: 'Origin غير مسموح' }, null);
+        }
         return new Response(null, {
           status: 204,
           headers: {
-            'Access-Control-Allow-Origin': origin,
+            ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
             'X-Content-Type-Options': 'nosniff',
             'X-Frame-Options': 'DENY',
             'Referrer-Policy': 'no-referrer',
+            'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
             ...CORS_HEADERS,
           },
         });
@@ -192,14 +323,16 @@ export function createApp(
       }
 
       try {
-        // Strictly opt-in test fixture seeding ONLY (disabled in production!)
-        if (config.allowDemoSeed === true) {
+        // Strictly opt-in test fixture seeding ONLY (hard-disabled in production)
+        if (demoSeedAllowed) {
           await ensureTestAccountsSeeded(db, config.seedPasscodePrefix);
         }
 
         // 1. Health check
         if (method === 'GET' && (path === '/' || path === '/api/v1/health')) {
-          const branches = await catalog.listBranches();
+          const row = await db.queryFirst<{ n: number }>(
+            'SELECT COUNT(1) AS n FROM branches',
+          );
           return jsonResponse(
             200,
             {
@@ -208,7 +341,8 @@ export function createApp(
               brandAr: 'قدورة',
               requestId,
               serverTimeMs: nowMs,
-              branchesCount: branches.length,
+              branchesCount: Number(row?.n ?? 0),
+              realtime: config.realtimeHubStub ? 'websocket' : 'feed',
             },
             origin,
           );
@@ -246,6 +380,7 @@ export function createApp(
             },
             config.jwtSecret,
           );
+          auditLog({ actorId: owner.id, actorRole: owner.role, action: 'owner_bootstrap', targetType: 'user', targetId: owner.id });
           return jsonResponse(201, { ok: true, token, user: owner }, origin);
         }
 
@@ -284,6 +419,7 @@ export function createApp(
             },
             config.jwtSecret,
           );
+          auditLog({ actorId: user.id, actorRole: user.role, action: 'auth_register', targetType: 'user', targetId: user.id });
           return jsonResponse(201, { ok: true, token, user }, origin);
         }
 
@@ -319,6 +455,7 @@ export function createApp(
             },
             config.jwtSecret,
           );
+          auditLog({ actorId: user.id, actorRole: user.role, action: 'auth_login', targetType: 'user', targetId: user.id });
           return jsonResponse(200, { ok: true, token, user }, origin);
         }
 
@@ -328,24 +465,43 @@ export function createApp(
           return jsonResponse(200, { ok: true, user }, origin);
         }
 
-        // 6. Auth: 6-Digit Identity OTP Request & Verify
+        // 6. Auth: 6-Digit Identity OTP Request & Verify (+ reverse WhatsApp)
         if (method === 'POST' && path === '/api/v1/auth/otp/request') {
           const rl = await enforceRateLimit('otp_req', getClientIp(req), 6, 60_000, origin, nowMs);
           if (rl) return rl;
 
           const body = await parseJsonBody(req);
-          const challenge = await users.createOtpChallenge({
-            phone: String(body.phone ?? ''),
-            purpose: String(body.purpose ?? 'identity_verify'),
-            nowMs,
+          const phone = String(body.phone ?? '');
+          const purpose = String(body.purpose ?? 'identity_verify');
+          const challenge = await users.createOtpChallenge({ phone, purpose, nowMs });
+
+          // Delivery: demo hint only in trial/non-production; otherwise the
+          // configured provider adapter (WhatsApp/SMS) or honest not_configured.
+          let channel: string;
+          let deliveryStatus: string;
+          if (demoHintAllowed) {
+            channel = 'demo';
+            deliveryStatus = 'demo_hint';
+          } else {
+            const delivery = await otpAdapter.send(phone.trim(), challenge.code, purpose);
+            channel = delivery.channel;
+            deliveryStatus = delivery.status;
+          }
+          auditLog({
+            action: 'otp_request',
+            targetType: 'phone',
+            meta: { channel, deliveryStatus, purpose },
           });
           return jsonResponse(
             200,
             {
               ok: true,
-              sent: true,
+              sent: deliveryStatus === 'sent' || deliveryStatus === 'demo_hint',
+              channel,
+              deliveryStatus,
               expiresAt: challenge.expiresAt,
-              ...(config.demoOtpHint === true ? { demoCode: challenge.code } : {}),
+              reverseWhatsappAvailable: reverseOtp.configured,
+              ...(demoHintAllowed ? { demoCode: challenge.code } : {}),
             },
             origin,
           );
@@ -369,6 +525,11 @@ export function createApp(
             code: String(body.code ?? ''),
             nowMs,
           });
+          auditLog({
+            action: result.verified ? 'otp_verify_success' : 'otp_verify_failed',
+            targetType: 'phone',
+            meta: { attemptsLeft: result.attemptsLeft, locked: result.lockedUntil > nowMs },
+          });
           return jsonResponse(
             result.verified ? 200 : result.lockedUntil > nowMs ? 423 : 400,
             {
@@ -379,32 +540,151 @@ export function createApp(
           );
         }
 
+        // Reverse WhatsApp: app shows a code; user sends it from their own
+        // number to the restaurant number (no outbound message cost).
+        if (method === 'POST' && path === '/api/v1/auth/otp/reverse/start') {
+          const rl = await enforceRateLimit('otp_reverse_start', getClientIp(req), 6, 60_000, origin, nowMs);
+          if (rl) return rl;
+          if (!reverseOtp.configured) {
+            return jsonResponse(
+              503,
+              {
+                ok: false,
+                code: 'REVERSE_WHATSAPP_NOT_CONFIGURED',
+                channel: 'reverse_whatsapp',
+                deliveryStatus: 'not_configured',
+                error: 'التحقق العكسي عبر واتساب غير مهيأ على السيرفر بعد',
+              },
+              origin,
+            );
+          }
+          const body = await parseJsonBody(req);
+          const phone = String(body.phone ?? '').trim();
+          const purpose = String(body.purpose ?? 'identity_verify');
+          const challenge = await reverseOtp.start({ phone, purpose, nowMs });
+          auditLog({ action: 'otp_reverse_start', targetType: 'phone', meta: { purpose } });
+          return jsonResponse(
+            200,
+            {
+              ok: true,
+              channel: 'reverse_whatsapp',
+              deliveryStatus: 'awaiting_user_message',
+              status: 'pending',
+              challengeId: challenge.challengeId,
+              code: challenge.code,
+              restaurantWhatsappNumber: challenge.restaurantWhatsappNumber,
+              whatsappUrl: challenge.whatsappUrl,
+              expiresAt: challenge.expiresAt,
+            },
+            origin,
+          );
+        }
+
+        if (method === 'GET' && path === '/api/v1/auth/otp/reverse/status') {
+          const challengeId = url.searchParams.get('challengeId') ?? '';
+          const phone = url.searchParams.get('phone') ?? '';
+          const result = await reverseOtp.status({ challengeId, phone, nowMs });
+          return jsonResponse(
+            result.status === 'not_found' ? 404 : 200,
+            { ok: result.status !== 'not_found', channel: 'reverse_whatsapp', ...result },
+            origin,
+          );
+        }
+
+        // Inbound confirmation webhook (WhatsApp provider / operator tool).
+        // Authenticated by shared secret header OR Meta X-Hub-Signature-256
+        // HMAC when WHATSAPP_APP_SECRET is configured. Never CORS-dependent.
+        if (method === 'POST' && path === '/api/v1/auth/otp/reverse/confirm') {
+          const rawBody = await req.text();
+          if (rawBody.length > 64 * 1024) {
+            return jsonResponse(413, { ok: false, error: 'حجم الطلب يتجاوز الحد المسموح' }, origin);
+          }
+          const configuredSecret = config.otpConfig?.reverseWebhookSecret?.trim() ?? '';
+          const appSecret = config.otpConfig?.whatsappAppSecret?.trim() ?? '';
+          let authorized = false;
+          const providedSecret = req.headers.get('X-Webhook-Secret') ?? '';
+          if (configuredSecret.length >= 16 && providedSecret) {
+            authorized = await constantTimeEqual(providedSecret, configuredSecret);
+          }
+          const signature = req.headers.get('X-Hub-Signature-256') ?? '';
+          if (!authorized && appSecret && signature.startsWith('sha256=')) {
+            const key = await crypto.subtle.importKey(
+              'raw',
+              new TextEncoder().encode(appSecret),
+              { name: 'HMAC', hash: 'SHA-256' },
+              false,
+              ['sign'],
+            );
+            const digest = await crypto.subtle.sign(
+              'HMAC',
+              key,
+              new TextEncoder().encode(rawBody),
+            );
+            const hex = [...new Uint8Array(digest)]
+              .map((b) => b.toString(16).padStart(2, '0'))
+              .join('');
+            authorized = await constantTimeEqual(signature.slice('sha256='.length), hex);
+          }
+          if (!configuredSecret && !appSecret) {
+            return jsonResponse(
+              503,
+              { ok: false, code: 'REVERSE_WEBHOOK_NOT_CONFIGURED', error: 'Webhook التحقق غير مهيأ' },
+              origin,
+            );
+          }
+          if (!authorized) {
+            auditLog({ action: 'otp_reverse_confirm_denied', targetType: 'webhook' });
+            return jsonResponse(401, { ok: false, error: 'توقيع Webhook غير صالح' }, origin);
+          }
+          let body: Record<string, unknown> = {};
+          try {
+            body = JSON.parse(rawBody) as Record<string, unknown>;
+          } catch {
+            return jsonResponse(400, { ok: false, error: 'صيغة JSON غير صالحة' }, origin);
+          }
+          const result = await reverseOtp.confirmInbound({
+            fromPhone: String(body.fromPhone ?? body.from ?? ''),
+            messageText: String(body.messageText ?? body.text ?? ''),
+            purpose: typeof body.purpose === 'string' ? body.purpose : undefined,
+            nowMs,
+          });
+          auditLog({
+            action: result.verified ? 'otp_reverse_confirmed' : 'otp_reverse_confirm_failed',
+            targetType: 'phone',
+            meta: { reason: result.reason },
+          });
+          return jsonResponse(result.verified ? 200 : 400, { ok: result.verified, ...result }, origin);
+        }
+
         // 7. Public/Customer: Branches & Server-Authoritative Routing + Menu (with ETag cache validation)
         if (method === 'GET' && path === '/api/v1/branches') {
           const branches = await catalog.listBranches();
           const etag = await computeWeakEtag(branches);
           if (req.headers.get('If-None-Match') === etag) {
-            return new Response(null, {
-              status: 304,
-              headers: {
-                ETag: etag,
-                'Access-Control-Allow-Origin': origin,
-                ...CORS_HEADERS,
-              },
-            });
+            return notModifiedResponse(etag, origin, PUBLIC_CACHE);
           }
-          return jsonResponse(200, { ok: true, branches }, origin, { ETag: etag });
+          return jsonResponse(200, { ok: true, branches }, origin, {
+            ETag: etag,
+            'Cache-Control': PUBLIC_CACHE,
+          });
         }
 
         if (method === 'GET' && path === '/api/v1/categories') {
           const categories = await catalog.listCategories();
-          return jsonResponse(200, { ok: true, categories }, origin);
+          const etag = await computeWeakEtag(categories);
+          if (req.headers.get('If-None-Match') === etag) {
+            return notModifiedResponse(etag, origin, PUBLIC_CACHE);
+          }
+          return jsonResponse(200, { ok: true, categories }, origin, {
+            ETag: etag,
+            'Cache-Control': PUBLIC_CACHE,
+          });
         }
 
         if (method === 'POST' && path === '/api/v1/routing/resolve') {
           const body = await parseJsonBody(req);
-          const branches = await catalog.listBranches();
-          const [categories, vouchers] = await Promise.all([
+          const [branches, categories, vouchers] = await Promise.all([
+            catalog.listBranches(),
             catalog.listCategories(),
             catalog.listActiveVouchers(),
           ]);
@@ -439,7 +719,10 @@ export function createApp(
             requiredItemIds: reqItems.filter((id) => id.length > 0),
           });
 
-          const items = await catalog.listMenuForBranch(decision.selectedBranch.id, false, false);
+          // Reuse the already-loaded branch menu instead of querying it again.
+          const items = [...(menusByBranch.get(decision.selectedBranch.id)?.values() ?? [])].filter(
+            (i) => i.isAvailable,
+          );
 
           return jsonResponse(
             200,
@@ -458,8 +741,9 @@ export function createApp(
         }
 
         if (method === 'GET' && path === '/api/v1/menu') {
-          const branches = await catalog.listBranches();
-          const branchId = url.searchParams.get('branchId') ?? branches[0]?.id ?? '';
+          const requestedBranchId = url.searchParams.get('branchId');
+          const branchId =
+            requestedBranchId ?? (await catalog.listBranches())[0]?.id ?? '';
           const includeAll = url.searchParams.get('includeUnavailable') === '1';
           const includeUnpublished = url.searchParams.get('includeUnpublished') === '1';
           if (includeUnpublished) {
@@ -478,17 +762,14 @@ export function createApp(
           }
           const payload = { ok: true, branch, categories, items, vouchers };
           const etag = await computeWeakEtag(payload);
+          const cacheControl = includeUnpublished ? 'no-store' : PUBLIC_CACHE;
           if (req.headers.get('If-None-Match') === etag) {
-            return new Response(null, {
-              status: 304,
-              headers: {
-                ETag: etag,
-                'Access-Control-Allow-Origin': origin,
-                ...CORS_HEADERS,
-              },
-            });
+            return notModifiedResponse(etag, origin, cacheControl);
           }
-          return jsonResponse(200, payload, origin, { ETag: etag });
+          return jsonResponse(200, payload, origin, {
+            ETag: etag,
+            'Cache-Control': cacheControl,
+          });
         }
 
         // 8. Orders: Create, Cancel Before Accept, Accept, Ready, Transfer, Return Confirm
@@ -655,7 +936,43 @@ export function createApp(
             platform: typeof body.platform === 'string' ? body.platform : 'android',
             nowMs,
           });
+          auditLog({ actorId: user.id, actorRole: user.role, action: 'push_token_register' });
           return jsonResponse(200, { ok: true }, origin);
+        }
+
+        if (method === 'POST' && path === '/api/v1/push/refresh-token') {
+          const user = await requireAuth(req, undefined, nowMs);
+          const body = await parseJsonBody(req);
+          await pushEvents.refreshDeviceToken({
+            user,
+            oldToken: typeof body.oldToken === 'string' ? body.oldToken : undefined,
+            newToken: String(body.newToken ?? body.token ?? ''),
+            platform: typeof body.platform === 'string' ? body.platform : 'android',
+            nowMs,
+          });
+          auditLog({ actorId: user.id, actorRole: user.role, action: 'push_token_refresh' });
+          return jsonResponse(200, { ok: true }, origin);
+        }
+
+        // Unregister on logout: DELETE with JSON body, or POST alias for
+        // clients whose HTTP stack cannot send a DELETE body.
+        if (
+          (method === 'DELETE' || method === 'POST') &&
+          (path === '/api/v1/push/register-token' || path === '/api/v1/push/unregister-token')
+        ) {
+          const user = await requireAuth(req, undefined, nowMs);
+          const body = await parseJsonBody(req);
+          const removed = await pushEvents.unregisterDeviceToken({
+            user,
+            token: String(body.token ?? ''),
+          });
+          auditLog({
+            actorId: user.id,
+            actorRole: user.role,
+            action: 'push_token_unregister',
+            meta: { removed },
+          });
+          return jsonResponse(200, { ok: true, removed }, origin);
         }
 
         if (method === 'GET' && path === '/api/v1/events/feed') {
@@ -665,6 +982,70 @@ export function createApp(
           return jsonResponse(200, { ok: true, ...feed }, origin);
         }
 
+        // Server-pushed realtime (primary path): authenticated WebSocket
+        // upgrade to the Durable Object hub. Bearer header only — a JWT in
+        // the query string is rejected so tokens never land in logs.
+        //   GET /api/v1/realtime/ws?since=<seq>
+        //   Authorization: Bearer <jwt>   Upgrade: websocket
+        // Frames: hello / event / caught_up / pong (see realtime_hub.ts).
+        if (method === 'GET' && path === '/api/v1/realtime/ws') {
+          if (url.searchParams.has('token') || url.searchParams.has('access_token')) {
+            return jsonResponse(
+              400,
+              {
+                ok: false,
+                code: 'TOKEN_IN_QUERY_REJECTED',
+                error: 'أرسل توكن المصادقة في ترويسة Authorization فقط',
+              },
+              origin,
+            );
+          }
+          const viewer = await requireAuth(req, undefined, nowMs);
+          if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+            return jsonResponse(
+              426,
+              {
+                ok: false,
+                code: 'UPGRADE_REQUIRED',
+                error: 'هذا المسار يتطلب ترقية WebSocket',
+                fallback: '/api/v1/events/feed',
+              },
+              origin,
+            );
+          }
+          if (!config.realtimeHubStub) {
+            return jsonResponse(
+              501,
+              {
+                ok: false,
+                code: 'REALTIME_WS_UNAVAILABLE',
+                error: 'قناة WebSocket غير مهيأة على هذا السيرفر',
+                fallback: '/api/v1/events/feed',
+              },
+              origin,
+            );
+          }
+          const sinceSeq = Math.max(0, Math.floor(Number(url.searchParams.get('since') ?? '0')) || 0);
+          // Identity headers are set by the server after auth, overwriting
+          // anything the client may have sent with the same names.
+          const hubRequest = new Request(
+            `https://realtime-hub.internal/ws?since=${sinceSeq}`,
+            {
+              method: 'GET',
+              headers: {
+                Upgrade: 'websocket',
+                'x-qadora-user-id': viewer.id,
+                'x-qadora-user-role': viewer.role,
+                'x-qadora-branch-id': viewer.branchId ?? '',
+                'x-qadora-is-online': viewer.isOnline ? '1' : '0',
+              },
+            },
+          );
+          return config.realtimeHubStub.fetch(hubRequest);
+        }
+
+        // Deprecated one-shot sync snapshot (kept for compatibility). Live
+        // updates go through /realtime/ws; catch-up through /events/feed.
         if (method === 'GET' && path === '/api/v1/events/stream') {
           const viewer = await requireAuth(req, undefined, nowMs);
           const sinceSeq = Number(url.searchParams.get('since') ?? '0') || 0;
@@ -679,7 +1060,10 @@ export function createApp(
             headers: {
               'Content-Type': 'text/event-stream; charset=utf-8',
               'Cache-Control': 'no-cache, no-store',
-              'Access-Control-Allow-Origin': origin,
+              'X-Content-Type-Options': 'nosniff',
+              ...(origin
+                ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' }
+                : {}),
               ...CORS_HEADERS,
             },
           });
@@ -728,6 +1112,7 @@ export function createApp(
             printerIp: typeof body.printerIp === 'string' ? body.printerIp : undefined,
             printerPort: typeof body.printerPort === 'number' ? body.printerPort : undefined,
           });
+          auditLog({ actorId: actor.id, actorRole: actor.role, action: 'branch_settings_update', targetType: 'branch', targetId: branch.id, branchId: branch.id });
           return jsonResponse(200, { ok: true, branch }, origin);
         }
 
@@ -752,13 +1137,22 @@ export function createApp(
             printerIp: typeof body.printerIp === 'string' ? body.printerIp : '',
             printerPort: typeof body.printerPort === 'number' ? body.printerPort : 9100,
           });
+          auditLog({ actorId: owner.id, actorRole: owner.role, action: 'branch_create', targetType: 'branch', targetId: branch.id, branchId: branch.id });
           return jsonResponse(201, { ok: true, branch }, origin);
         }
 
         if (method === 'GET' && path === '/api/v1/admin/staff') {
           await requireAuth(req, ['owner'], nowMs);
           const staff = await users.listStaffAccounts();
-          return jsonResponse(200, { ok: true, staff }, origin);
+          const payload = { ok: true, staff };
+          const etag = await computeWeakEtag(payload);
+          if (req.headers.get('If-None-Match') === etag) {
+            return notModifiedResponse(etag, origin, 'private, no-cache');
+          }
+          return jsonResponse(200, payload, origin, {
+            ETag: etag,
+            'Cache-Control': 'private, no-cache',
+          });
         }
 
         if (method === 'POST' && path === '/api/v1/admin/staff') {
@@ -774,6 +1168,7 @@ export function createApp(
             branchId: typeof body.branchId === 'string' ? body.branchId : null,
             nowMs,
           });
+          auditLog({ actorId: owner.id, actorRole: owner.role, action: 'staff_create', targetType: 'user', targetId: created.id, branchId: created.branchId, meta: { role: created.role } });
           return jsonResponse(201, { ok: true, user: created }, origin);
         }
 
@@ -836,6 +1231,7 @@ export function createApp(
             ownerId: owner.id,
             approve: Boolean(body.approve),
           });
+          auditLog({ actorId: owner.id, actorRole: owner.role, action: 'price_override_decision', targetType: 'menu_item', targetId: item.id, branchId: priceDecisionMatch[1], meta: { approve: Boolean(body.approve) } });
           return jsonResponse(200, { ok: true, item }, origin);
         }
 
@@ -851,6 +1247,7 @@ export function createApp(
             tintHex: typeof body.tintHex === 'string' ? body.tintHex : undefined,
             sortOrder: typeof body.sortOrder === 'number' ? body.sortOrder : undefined,
           });
+          auditLog({ actorId: owner.id, actorRole: owner.role, action: 'category_create', targetType: 'category', targetId: category.id });
           return jsonResponse(201, { ok: true, category }, origin);
         }
 
@@ -861,7 +1258,15 @@ export function createApp(
             catalog.listCategories(),
             catalog.listAllMenuItemsForAdmin(branchId),
           ]);
-          return jsonResponse(200, { ok: true, categories, items }, origin);
+          const payload = { ok: true, categories, items };
+          const etag = await computeWeakEtag(payload);
+          if (req.headers.get('If-None-Match') === etag) {
+            return notModifiedResponse(etag, origin, 'private, no-cache');
+          }
+          return jsonResponse(200, payload, origin, {
+            ETag: etag,
+            'Cache-Control': 'private, no-cache',
+          });
         }
 
         if (method === 'POST' && path === '/api/v1/admin/menu-items') {
@@ -893,6 +1298,7 @@ export function createApp(
             isActive: typeof body.isActive === 'boolean' ? body.isActive : true,
             options: body.options,
           });
+          auditLog({ actorId: owner.id, actorRole: owner.role, action: 'menu_item_create', targetType: 'menu_item', targetId: item.id });
           return jsonResponse(201, { ok: true, itemId: item.id, item }, origin);
         }
 
@@ -930,6 +1336,7 @@ export function createApp(
             isActive: typeof body.isActive === 'boolean' ? body.isActive : undefined,
             options: body.options !== undefined ? body.options : undefined,
           });
+          auditLog({ actorId: owner.id, actorRole: owner.role, action: 'menu_item_update', targetType: 'menu_item', targetId: item.id });
           return jsonResponse(200, { ok: true, item }, origin);
         }
 
@@ -1084,6 +1491,7 @@ export function createApp(
             uploadedBy: actor.id,
             nowMs,
           });
+          auditLog({ actorId: actor.id, actorRole: actor.role, action: 'media_upload', targetType: 'media', targetId: stored.id, meta: { sizeBytes: stored.sizeBytes } });
           return jsonResponse(
             201,
             {
@@ -1109,7 +1517,7 @@ export function createApp(
               headers: {
                 ETag: etag,
                 'Cache-Control': 'public, max-age=31536000, immutable',
-                'Access-Control-Allow-Origin': origin,
+                ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
               },
             });
           }
@@ -1125,7 +1533,7 @@ export function createApp(
               ETag: etag,
               'Cache-Control': 'public, max-age=31536000, immutable',
               'X-Content-Type-Options': 'nosniff',
-              'Access-Control-Allow-Origin': origin,
+              ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
             },
           });
         }
@@ -1152,9 +1560,16 @@ export function createApp(
           status = err.statusCode;
           message = err.message;
           code = 'ORDER_STATE_ERROR';
+        } else if (
+          err instanceof Error &&
+          typeof (err as { statusCode?: unknown }).statusCode === 'number'
+        ) {
+          status = (err as { statusCode: number }).statusCode;
+          message = err.message;
+          code = 'REQUEST_REJECTED';
         } else if (err instanceof Error && err.message) {
           status = 400;
-          message = err.message;
+          message = err.message.slice(0, 300);
           code = 'BAD_REQUEST';
         }
 

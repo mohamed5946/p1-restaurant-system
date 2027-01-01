@@ -72,6 +72,15 @@ class _RestaurantAppState extends State<RestaurantApp>
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        unawaited(
+          precacheImage(
+            const AssetImage(
+              QadoraBrandMark.logoAsset,
+              package: QadoraBrandMark.logoPackage,
+            ),
+            context,
+          ),
+        );
         unawaited(widget.viewModel.bootstrap());
       }
     });
@@ -169,7 +178,8 @@ class _RestaurantMainShellState extends State<RestaurantMainShell> {
               subtitleAr:
                   'يشترط السيرفر إدخال كود التحقق المكون من 6 أرقام قبل تعديل المنيو أو الفروع أو الأسعار',
               onVerifyCode: vm.verifyOwnerOtp,
-              onRequestNewCode: () => vm.requestOwnerVerificationOtp(),
+              challenge: vm.lastOtpChallenge,
+              onRequestChallenge: vm.requestOwnerVerificationOtp,
               onVerifiedSuccess: () {
                 Future<void>.delayed(const Duration(milliseconds: 700), () {
                   if (ctx.mounted) Navigator.of(ctx).pop();
@@ -364,6 +374,10 @@ class _RestaurantMainShellState extends State<RestaurantMainShell> {
                 ],
               ],
             ),
+          ),
+          QadoraRealtimeBanner(
+            stateName: vm.realtimeState.name,
+            labelAr: vm.realtimeState.labelAr,
           ),
           Expanded(
             child: IndexedStack(

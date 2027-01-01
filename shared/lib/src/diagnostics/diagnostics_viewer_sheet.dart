@@ -362,6 +362,20 @@ class _DiagnosticsViewerScreenState extends State<DiagnosticsViewerScreen> {
                                     ),
                                   ),
                                   const SizedBox(height: 4),
+                                  if (entry.occurrenceCount > 1)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 4),
+                                      child: Text(
+                                        P1Formatters.toWesternDigits(
+                                          'تكرر ${entry.occurrenceCount} مرة · آخر مرة ${P1Formatters.formatArabicMonthDate(entry.lastTimestampMs)}',
+                                        ),
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: QadoraPalette.amber,
+                                        ),
+                                      ),
+                                    ),
                                   SelectableText(
                                     entry.details,
                                     style: const TextStyle(

@@ -21,6 +21,9 @@ class FloatingPillNavItem {
 /// - Deep Purple floating pill bar with soft elevation shadow.
 /// - Active item highlighted as a Golden Yellow capsule with dark readable text (`QadoraPalette.goldInk`).
 class FloatingPillNav extends StatelessWidget {
+  /// Geometry contract shared with QadoraLayout.bottomClearance.
+  static const double barHeight = 64;
+  static const double bottomMargin = 14;
   final int currentIndex;
   final List<FloatingPillNavItem> items;
   final ValueChanged<int> onTap;
@@ -57,7 +60,7 @@ class FloatingPillNav extends StatelessWidget {
           bottomInset > 0 ? bottomInset + 8 : 14,
         ),
         child: Container(
-          height: 64,
+          height: barHeight,
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           decoration: BoxDecoration(
             color: barBackgroundColor.withValues(alpha: 0.97),

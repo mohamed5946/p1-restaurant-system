@@ -62,7 +62,18 @@ export function generateNumericCode(digits: number): string {
   return out;
 }
 
-export async function hashPassword(salt: string, password: string): Promise<string> {
+/**
+ * Password hashing: PBKDF2-HMAC-SHA256, versioned storage format
+ * `pbkdf2-sha256$<iterations>$<salt>$<hex>`. Legacy rows hold a bare hex
+ * digest at 60,000 iterations with the salt in its own column; they still
+ * verify and are transparently rehashed on next successful login.
+ * Default 210,000 iterations (~55ms native locally); override via
+ * PASSWORD_PBKDF2_ITERATIONS after measuring Worker CPU on the real plan.
+ */
+export const PASSWORD_PBKDF2_ITERATIONS = 210_000;
+export const LEGACY_PBKDF2_ITERATIONS = 60_000;
+
+async function pbkdf2Hex(salt: string, password: string, iterations: number): Promise<string> {
   const keyMaterial = await crypto.subtle.importKey(
     'raw',
     encoder.encode(password),
@@ -74,13 +85,52 @@ export async function hashPassword(salt: string, password: string): Promise<stri
     {
       name: 'PBKDF2',
       salt: encoder.encode(`p1::${salt}`),
-      iterations: 60000,
+      iterations,
       hash: 'SHA-256',
     },
     keyMaterial,
     256,
   );
   return toHex(new Uint8Array(bits));
+}
+
+export async function hashPassword(
+  salt: string,
+  password: string,
+  iterations: number = PASSWORD_PBKDF2_ITERATIONS,
+): Promise<string> {
+  const hex = await pbkdf2Hex(salt, password, iterations);
+  return `pbkdf2-sha256$${iterations}$${salt}$${hex}`;
+}
+
+export interface PasswordVerifyResult {
+  readonly valid: boolean;
+  /** True when the stored hash is legacy/low-iteration and should be upgraded. */
+  readonly needsRehash: boolean;
+}
+
+export async function verifyPassword(params: {
+  readonly password: string;
+  readonly storedSalt: string;
+  readonly storedHash: string;
+  readonly targetIterations?: number;
+}): Promise<PasswordVerifyResult> {
+  const target = params.targetIterations ?? PASSWORD_PBKDF2_ITERATIONS;
+  const parts = params.storedHash.split('$');
+  if (parts.length === 4 && parts[0] === 'pbkdf2-sha256') {
+    const iterations = Number(parts[1]) || LEGACY_PBKDF2_ITERATIONS;
+    const candidate = await pbkdf2Hex(parts[2], params.password, iterations);
+    const valid = await constantTimeEqual(candidate, parts[3]);
+    return { valid, needsRehash: valid && iterations < target };
+  }
+  // Legacy bare-hex format at 60,000 iterations.
+  const candidate = await pbkdf2Hex(
+    params.storedSalt,
+    params.password,
+    LEGACY_PBKDF2_ITERATIONS,
+  );
+  const valid = await constantTimeEqual(candidate, params.storedHash);
+  return { valid, needsRehash: valid };
 }
 
 export async function hashSimpleCode(scope: string, code: string): Promise<string> {

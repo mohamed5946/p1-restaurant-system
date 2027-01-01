@@ -45,6 +45,12 @@ class DiagEntry {
   final String action;
   final String details;
 
+  /// Quiet de-duplication: identical repeats merge into one entry carrying
+  /// how many times it happened and when it last happened, instead of
+  /// flooding the log (e.g. 11 identical events/feed failures).
+  final int occurrenceCount;
+  final int lastTimestampMs;
+
   const DiagEntry({
     required this.id,
     required this.timestampMs,
@@ -52,7 +58,20 @@ class DiagEntry {
     required this.level,
     required this.action,
     required this.details,
-  });
+    this.occurrenceCount = 1,
+    int? lastTimestampMs,
+  }) : lastTimestampMs = lastTimestampMs ?? timestampMs;
+
+  DiagEntry bumped(int nowMs) => DiagEntry(
+        id: id,
+        timestampMs: timestampMs,
+        category: category,
+        level: level,
+        action: action,
+        details: details,
+        occurrenceCount: occurrenceCount + 1,
+        lastTimestampMs: nowMs,
+      );
 }
 
 /// Scrubs JWTs, Bearer tokens, passwords, PINs, OTPs, API keys, and server host URLs
@@ -110,20 +129,40 @@ class DiagnosticsLogger extends ChangeNotifier {
   int get errorCount =>
       _entries.where((e) => e.level == DiagLevel.error).length;
 
+  /// Identical entries inside this window merge with a count + last time.
+  static const int dedupeWindowMs = 10 * 60 * 1000;
+
   void log({
     required DiagCategory category,
     required DiagLevel level,
     required String action,
     required String details,
   }) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final cleanAction = SecretRedactor.redact(action);
+    final cleanDetails = SecretRedactor.redact(details);
+    final existingIndex = _entries.indexWhere(
+      (e) =>
+          e.category == category &&
+          e.level == level &&
+          e.action == cleanAction &&
+          e.details == cleanDetails &&
+          nowMs - e.lastTimestampMs <= dedupeWindowMs,
+    );
+    if (existingIndex >= 0) {
+      final merged = _entries.removeAt(existingIndex).bumped(nowMs);
+      _entries.insert(0, merged);
+      notifyListeners();
+      return;
+    }
     _seq++;
     final entry = DiagEntry(
-      id: 'dg_${DateTime.now().millisecondsSinceEpoch}_$_seq',
-      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      id: 'dg_${nowMs}_$_seq',
+      timestampMs: nowMs,
       category: category,
       level: level,
-      action: SecretRedactor.redact(action),
-      details: SecretRedactor.redact(details),
+      action: cleanAction,
+      details: cleanDetails,
     );
     _entries.insert(0, entry);
     if (_entries.length > maxEntries) {
@@ -150,8 +189,11 @@ class DiagnosticsLogger extends ChangeNotifier {
     final buf = StringBuffer();
     for (final e in _entries) {
       final ts = P1Formatters.formatArabicMonthDate(e.timestampMs);
+      final repeat = e.occurrenceCount > 1
+          ? ' (×${e.occurrenceCount}، آخر مرة ${P1Formatters.formatArabicMonthDate(e.lastTimestampMs)})'
+          : '';
       buf.writeln(
-        '[${e.level.name.toUpperCase()}][${e.category.labelAr}] $ts — ${e.action}: ${e.details}',
+        '[${e.level.name.toUpperCase()}][${e.category.labelAr}] $ts — ${e.action}: ${e.details}$repeat',
       );
     }
     return buf.toString();

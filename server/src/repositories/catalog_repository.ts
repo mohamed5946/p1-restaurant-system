@@ -107,17 +107,8 @@ export class CatalogRepository {
     this.db = db;
   }
 
-  async listBranches(): Promise<BranchRecord[]> {
-    const rows = await this.db.queryAll<Record<string, unknown>>(
-      `SELECT b.*,
-              (SELECT COUNT(1) FROM orders o
-               WHERE o.branch_id = b.id
-                 AND o.status IN ('pending_acceptance', 'preparing', 'ready')) AS active_orders_count
-       FROM branches b
-       ORDER BY b.created_at ASC, b.id ASC`,
-    );
-
-    return rows.map((r) => ({
+  private mapBranchRow(r: Record<string, unknown>): BranchRecord {
+    return {
       id: String(r.id),
       nameAr: String(r.name_ar),
       nameEn: String(r.name_en),
@@ -133,12 +124,31 @@ export class CatalogRepository {
       deliveryFeePiasters: Number(r.delivery_fee_piasters),
       printerIp: String(r.printer_ip ?? ''),
       printerPort: Number(r.printer_port ?? 9100),
-    }));
+    };
+  }
+
+  private static readonly BRANCH_COLUMNS = `b.id, b.name_ar, b.name_en, b.address_ar, b.lat, b.lng,
+              b.delivery_radius_km, b.zones_json, b.is_open, b.max_active_orders,
+              b.prep_base_minutes, b.delivery_fee_piasters, b.printer_ip, b.printer_port,
+              (SELECT COUNT(1) FROM orders o
+               WHERE o.branch_id = b.id
+                 AND o.status IN ('pending_acceptance', 'preparing', 'ready')) AS active_orders_count`;
+
+  async listBranches(): Promise<BranchRecord[]> {
+    const rows = await this.db.queryAll<Record<string, unknown>>(
+      `SELECT ${CatalogRepository.BRANCH_COLUMNS}
+       FROM branches b
+       ORDER BY b.created_at ASC, b.id ASC`,
+    );
+    return rows.map((r) => this.mapBranchRow(r));
   }
 
   async getBranchById(branchId: string): Promise<BranchRecord | null> {
-    const branches = await this.listBranches();
-    return branches.find((b) => b.id === branchId) ?? null;
+    const row = await this.db.queryFirst<Record<string, unknown>>(
+      `SELECT ${CatalogRepository.BRANCH_COLUMNS} FROM branches b WHERE b.id = ?`,
+      [branchId],
+    );
+    return row ? this.mapBranchRow(row) : null;
   }
 
   async updateBranchSettings(params: {
@@ -273,7 +283,7 @@ export class CatalogRepository {
 
   async listCategories(): Promise<CategoryView[]> {
     const rows = await this.db.queryAll<Record<string, unknown>>(
-      'SELECT * FROM categories ORDER BY sort_order ASC, id ASC',
+      'SELECT id, name_ar, name_en, icon_key, tint_hex, sort_order FROM categories ORDER BY sort_order ASC, id ASC',
     );
     return rows.map((r) => ({
       id: String(r.id),
@@ -387,27 +397,29 @@ export class CatalogRepository {
     includeUnpublished: boolean = false,
   ): Promise<MenuItemView[]> {
     const activeClause = includeUnpublished ? '1 = 1' : 'm.is_active = 1';
-    const rows = await this.db.queryAll<Record<string, unknown>>(
-      `SELECT m.*,
-              o.is_available AS ov_is_available,
-              o.override_price_piasters AS ov_price,
-              o.pending_price_piasters AS ov_pending_price,
-              o.price_status AS ov_price_status
-       FROM menu_items m
-       LEFT JOIN branch_item_overrides o
-         ON o.item_id = m.id AND o.branch_id = ?
-       WHERE ${activeClause}
-         AND (m.branch_only_id IS NULL OR m.branch_only_id = ?)
-       ORDER BY m.sort_order ASC, m.for_you DESC, m.id ASC`,
-      [branchId, branchId],
-    );
-
-    const choiceOverrides = await this.db.queryAll<{
-      item_id: string;
-      choice_id: string;
-      is_available: number;
-    }>('SELECT item_id, choice_id, is_available FROM branch_choice_overrides WHERE branch_id = ?', [
-      branchId,
+    const [rows, choiceOverrides] = await Promise.all([
+      this.db.queryAll<Record<string, unknown>>(
+        `SELECT m.*,
+                o.is_available AS ov_is_available,
+                o.override_price_piasters AS ov_price,
+                o.pending_price_piasters AS ov_pending_price,
+                o.price_status AS ov_price_status
+         FROM menu_items m
+         LEFT JOIN branch_item_overrides o
+           ON o.item_id = m.id AND o.branch_id = ?
+         WHERE ${activeClause}
+           AND (m.branch_only_id IS NULL OR m.branch_only_id = ?)
+         ORDER BY m.sort_order ASC, m.for_you DESC, m.id ASC`,
+        [branchId, branchId],
+      ),
+      this.db.queryAll<{
+        item_id: string;
+        choice_id: string;
+        is_available: number;
+      }>(
+        'SELECT item_id, choice_id, is_available FROM branch_choice_overrides WHERE branch_id = ? AND is_available = 0',
+        [branchId],
+      ),
     ]);
 
     const disabledByItem = new Map<string, Set<string>>();
@@ -431,26 +443,28 @@ export class CatalogRepository {
 
   async listAllMenuItemsForAdmin(branchIdForOverrides?: string | null): Promise<MenuItemView[]> {
     if (branchIdForOverrides && branchIdForOverrides.trim().length > 0) {
-      const rows = await this.db.queryAll<Record<string, unknown>>(
-        `SELECT m.*,
-                o.is_available AS ov_is_available,
-                o.override_price_piasters AS ov_price,
-                o.pending_price_piasters AS ov_pending_price,
-                o.price_status AS ov_price_status
-         FROM menu_items m
-         LEFT JOIN branch_item_overrides o
-           ON o.item_id = m.id AND o.branch_id = ?
-         ORDER BY m.sort_order ASC, m.id ASC`,
-        [branchIdForOverrides],
-      );
-      const choiceOverrides = await this.db.queryAll<{
-        item_id: string;
-        choice_id: string;
-        is_available: number;
-      }>(
-        'SELECT item_id, choice_id, is_available FROM branch_choice_overrides WHERE branch_id = ?',
-        [branchIdForOverrides],
-      );
+      const [rows, choiceOverrides] = await Promise.all([
+        this.db.queryAll<Record<string, unknown>>(
+          `SELECT m.*,
+                  o.is_available AS ov_is_available,
+                  o.override_price_piasters AS ov_price,
+                  o.pending_price_piasters AS ov_pending_price,
+                  o.price_status AS ov_price_status
+           FROM menu_items m
+           LEFT JOIN branch_item_overrides o
+             ON o.item_id = m.id AND o.branch_id = ?
+           ORDER BY m.sort_order ASC, m.id ASC`,
+          [branchIdForOverrides],
+        ),
+        this.db.queryAll<{
+          item_id: string;
+          choice_id: string;
+          is_available: number;
+        }>(
+          'SELECT item_id, choice_id, is_available FROM branch_choice_overrides WHERE branch_id = ? AND is_available = 0',
+          [branchIdForOverrides],
+        ),
+      ]);
       const disabledByItem = new Map<string, Set<string>>();
       for (const ov of choiceOverrides) {
         if (Number(ov.is_available) === 0) {
@@ -481,14 +495,17 @@ export class CatalogRepository {
   async getMenusByBranchMap(
     branches: readonly BranchRecord[],
   ): Promise<Map<string, Map<string, MenuItemView>>> {
+    const perBranch = await Promise.all(
+      branches.map(async (b) => ({
+        branchId: b.id,
+        items: await this.listMenuForBranch(b.id, true, false),
+      })),
+    );
     const out = new Map<string, Map<string, MenuItemView>>();
-    for (const b of branches) {
-      const items = await this.listMenuForBranch(b.id, true, false);
+    for (const { branchId, items } of perBranch) {
       const itemMap = new Map<string, MenuItemView>();
-      for (const item of items) {
-        itemMap.set(item.id, item);
-      }
-      out.set(b.id, itemMap);
+      for (const item of items) itemMap.set(item.id, item);
+      out.set(branchId, itemMap);
     }
     return out;
   }

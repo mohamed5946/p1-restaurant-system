@@ -6,6 +6,7 @@ import {
   generateRandomSalt,
   hashPassword,
   hashSimpleCode,
+  verifyPassword,
 } from '../security/crypto.ts';
 
 interface RawUserRow extends Record<string, unknown> {
@@ -57,22 +58,35 @@ export function isValidEgyptianPhone(phone: string): boolean {
   return /^01[0125]\d{8}$/.test(phone.trim());
 }
 
+const USER_PUBLIC_COLUMNS =
+  'id, name, phone, role, branch_id, is_online, lat, lng, verified_identity, verified_until, created_at';
+
 export class UserRepository {
   private readonly db: IDatabaseAdapter;
+  private readonly passwordIterations?: number;
 
-  constructor(db: IDatabaseAdapter) {
+  constructor(db: IDatabaseAdapter, options: { readonly passwordIterations?: number } = {}) {
     this.db = db;
+    this.passwordIterations = options.passwordIterations;
+  }
+
+  private hashNewPassword(salt: string, password: string): Promise<string> {
+    return hashPassword(salt, password, this.passwordIterations);
   }
 
   async findById(id: string): Promise<UserRecord | null> {
-    const row = await this.db.queryFirst<RawUserRow>('SELECT * FROM users WHERE id = ?', [id]);
+    const row = await this.db.queryFirst<RawUserRow>(
+      `SELECT ${USER_PUBLIC_COLUMNS} FROM users WHERE id = ?`,
+      [id],
+    );
     return row ? mapUser(row) : null;
   }
 
   async findByPhone(phone: string): Promise<UserRecord | null> {
-    const row = await this.db.queryFirst<RawUserRow>('SELECT * FROM users WHERE phone = ?', [
-      phone.trim(),
-    ]);
+    const row = await this.db.queryFirst<RawUserRow>(
+      `SELECT ${USER_PUBLIC_COLUMNS} FROM users WHERE phone = ?`,
+      [phone.trim()],
+    );
     return row ? mapUser(row) : null;
   }
 
@@ -124,7 +138,7 @@ export class UserRepository {
 
     const id = `usr_${crypto.randomUUID()}`;
     const salt = generateRandomSalt();
-    const hash = await hashPassword(salt, params.password);
+    const hash = await this.hashNewPassword(salt, params.password);
 
     await this.db.execute(
       `INSERT INTO users (
@@ -177,7 +191,7 @@ export class UserRepository {
 
     const id = `usr_owner_${crypto.randomUUID().slice(0, 8)}`;
     const salt = generateRandomSalt();
-    const hash = await hashPassword(salt, params.password);
+    const hash = await this.hashNewPassword(salt, params.password);
 
     await this.db.execute(
       `INSERT INTO users (
@@ -224,7 +238,7 @@ export class UserRepository {
 
     const id = `usr_${crypto.randomUUID().slice(0, 12)}`;
     const salt = generateRandomSalt();
-    const hash = await hashPassword(salt, params.password);
+    const hash = await this.hashNewPassword(salt, params.password);
 
     await this.db.execute(
       `INSERT INTO users (
@@ -250,7 +264,7 @@ export class UserRepository {
 
   async listStaffAccounts(): Promise<UserRecord[]> {
     const rows = await this.db.queryAll<RawUserRow>(
-      "SELECT * FROM users WHERE role IN ('owner', 'branch_staff') ORDER BY created_at ASC",
+      `SELECT ${USER_PUBLIC_COLUMNS} FROM users WHERE role IN ('owner', 'branch_staff') ORDER BY created_at ASC`,
     );
     return rows.map(mapUser);
   }
@@ -272,7 +286,7 @@ export class UserRepository {
     );
     if (existing) return;
     const salt = generateRandomSalt();
-    const hash = await hashPassword(salt, params.password);
+    const hash = await this.hashNewPassword(salt, params.password);
     await this.db.execute(
       `INSERT INTO users (
          id, name, phone, role, branch_id, password_salt, password_hash,
@@ -307,10 +321,27 @@ export class UserRepository {
       throw new AuthValidationError('بيانات الدخول غير صحيحة', 401);
     }
 
-    const candidateHash = await hashPassword(String(row.password_salt), params.password);
-    const matches = await constantTimeEqual(candidateHash, String(row.password_hash));
-    if (!matches) {
+    const verification = await verifyPassword({
+      password: params.password,
+      storedSalt: String(row.password_salt),
+      storedHash: String(row.password_hash),
+      targetIterations: this.passwordIterations,
+    });
+    if (!verification.valid) {
       throw new AuthValidationError('بيانات الدخول غير صحيحة', 401);
+    }
+    if (verification.needsRehash) {
+      // Transparent upgrade of legacy/low-iteration hashes; never blocks login.
+      try {
+        const freshSalt = generateRandomSalt();
+        const freshHash = await this.hashNewPassword(freshSalt, params.password);
+        await this.db.execute(
+          'UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?',
+          [freshSalt, freshHash, String(row.id)],
+        );
+      } catch {
+        // Login already proven; retry upgrade next time.
+      }
     }
 
     if (

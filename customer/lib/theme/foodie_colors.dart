@@ -107,20 +107,13 @@ class FoodImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) {
-      return Container(
-        color: fallbackBg ?? FoodieColors.softPurple,
-        alignment: Alignment.center,
-        child: Icon(fallbackIcon, size: 34, color: FoodieColors.royalPurple),
-      );
+      return QadoraProductPlaceholder(icon: fallbackIcon);
     }
     return Image.network(
       trimmed,
       fit: fit,
-      errorBuilder: (_, _, _) => Container(
-        color: fallbackBg ?? FoodieColors.softPurple,
-        alignment: Alignment.center,
-        child: Icon(fallbackIcon, size: 34, color: FoodieColors.royalPurple),
-      ),
+      errorBuilder: (_, _, _) =>
+          QadoraProductPlaceholder(icon: fallbackIcon),
       loadingBuilder: (_, child, progress) {
         if (progress == null) {
           return child;

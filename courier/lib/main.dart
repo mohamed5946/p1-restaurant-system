@@ -96,6 +96,15 @@ class _CourierHomeShellState extends State<CourierHomeShell> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        unawaited(
+          precacheImage(
+            const AssetImage(
+              QadoraBrandMark.logoAsset,
+              package: QadoraBrandMark.logoPackage,
+            ),
+            context,
+          ),
+        );
         unawaited(widget.viewModel.ensureWorkspaceLoaded());
       }
     });
@@ -119,9 +128,19 @@ class _CourierHomeShellState extends State<CourierHomeShell> {
       backgroundColor: CourierPalette.canvasBg,
       body: SafeArea(
         bottom: false,
-        child: IndexedStack(
-          index: tabIndex,
-          children: pages,
+        child: Column(
+          children: [
+            QadoraRealtimeBanner(
+              stateName: vm.realtimeState.name,
+              labelAr: vm.realtimeState.labelAr,
+            ),
+            Expanded(
+              child: IndexedStack(
+                index: tabIndex,
+                children: pages,
+              ),
+            ),
+          ],
         ),
       ),
       bottomNavigationBar: FloatingPillNav(

@@ -3,6 +3,13 @@
   "name": "p1-restaurant-api",
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-26",
+  // keep_vars: dashboard-set vars survive deploys. The live trial currently
+  // runs DEMO_OTP_HINT=true + ENFORCE_SENSITIVE_OTP=false + TRIAL_MODE must
+  // be set true for the hint to show under ENVIRONMENT=production. Repo vars
+  // below are the PRODUCTION set; with keep_vars a deploy will NOT overwrite
+  // the live trial vars until the coordinator deliberately changes them in
+  // the dashboard (see server/README.md "Trial vs production vars").
+  "keep_vars": true,
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1,
@@ -13,18 +20,40 @@
   },
   "vars": {
     "ENVIRONMENT": "production",
+    "TRIAL_MODE": "false",
     "SLA_ACCEPT_SECONDS": "180",
     "AUTO_TRANSFER_SECONDS": "300",
     "DEMO_OTP_HINT": "false",
     "ALLOW_DEMO_SEED": "false",
-    "ENFORCE_SENSITIVE_OTP": "true"
+    "ENFORCE_SENSITIVE_OTP": "true",
+    "ALLOWED_ORIGINS": "",
+    "OTP_CHANNEL": "none"
   },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "p1-restaurant-db",
+      // Placeholder on purpose: the coordinator injects the real database_id
+      // via local config at deploy time. Never commit a guessed ID.
       "database_id": "REPLACE_VIA_DEPLOY_SCRIPT",
       "migrations_dir": "migrations"
+    }
+  ],
+  // Realtime WebSocket hub. Free plan: SQLite-backed Durable Objects only,
+  // hence new_sqlite_classes. D1 realtime_events remains source of truth;
+  // the DO is fan-out + catch-up replay only (WebSocket Hibernation API).
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "REALTIME_HUB",
+        "class_name": "RealtimeHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RealtimeHub"]
     }
   ]
   // Optional Cloudflare R2 binding for product photos (enable after Mohamed approves creating the R2 bucket):

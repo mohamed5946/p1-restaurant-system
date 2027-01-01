@@ -364,7 +364,7 @@ class _CartCheckoutPageState extends State<CartCheckoutPage> {
                         16,
                         14,
                         16,
-                        widget.isEmbeddedTab ? 124 : 40,
+                        24,
                       ),
                       children: [
                         // 1. Server Branch Eligibility & Routing Card
@@ -1006,44 +1006,79 @@ class _CartCheckoutPageState extends State<CartCheckoutPage> {
                             ),
                           ),
                         ],
-                        const SizedBox(height: 14),
-                        SizedBox(
-                          height: 52,
-                          child: ElevatedButton.icon(
-                            key: const ValueKey<String>('submit_order_cta_btn'),
-                            onPressed: vm.submittingOrder
-                                ? null
-                                : () => _confirmAndSubmitOrder(context, vm),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: FoodieColors.gold,
-                              foregroundColor: FoodieColors.goldInk,
-                              elevation: 0,
-                              shape: const StadiumBorder(),
-                            ),
-                            icon: vm.submittingOrder
-                                ? const SizedBox(
-                                    width: 19,
-                                    height: 19,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2.4,
-                                      color: FoodieColors.goldInk,
-                                    ),
-                                  )
-                                : const Icon(Icons.lock_outline_rounded),
-                            label: Text(
-                              vm.submittingOrder
-                                  ? 'جارٍ اعتماد الطلب على السيرفر...'
-                                  : 'تأكيد الطلب بأمان · ${P1Formatters.formatMoneyFullPiasters(preview.totalPiasters)}',
-                              style: const TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
+                      ],
+                    ),
+            ),
+            if (vm.cart.isNotEmpty)
+              QadoraStickyActionBar(
+                aboveFloatingNav: widget.isEmbeddedTab,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'الإجمالي نقدًا (COD)',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: FoodieColors.textSecondary,
+                          ),
+                        ),
+                        Text(
+                          P1Formatters.formatMoneyFullPiasters(
+                            preview.totalPiasters,
+                            alwaysShowCents: true,
+                          ),
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                            color: FoodieColors.royalPurple,
                           ),
                         ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+        const SizedBox(height: 14),
+        SizedBox(
+          height: 52,
+          child: ElevatedButton.icon(
+            key: const ValueKey<String>('submit_order_cta_btn'),
+            onPressed: vm.submittingOrder
+                ? null
+                : () => _confirmAndSubmitOrder(context, vm),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: FoodieColors.gold,
+              foregroundColor: FoodieColors.goldInk,
+              elevation: 0,
+              shape: const StadiumBorder(),
             ),
+            icon: vm.submittingOrder
+                ? const SizedBox(
+                    width: 19,
+                    height: 19,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.4,
+                      color: FoodieColors.goldInk,
+                    ),
+                  )
+                : const Icon(Icons.lock_outline_rounded),
+            label: Text(
+              vm.submittingOrder
+                  ? 'جارٍ اعتماد الطلب على السيرفر...'
+                  : 'تأكيد الطلب بأمان · ${P1Formatters.formatMoneyFullPiasters(preview.totalPiasters)}',
+              style: const TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+        ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),

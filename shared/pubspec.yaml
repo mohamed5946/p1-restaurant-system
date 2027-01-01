@@ -1,7 +1,7 @@
 name: p1_shared
 description: "Shared SOLID domain models, gateways, diagnostics, network cache, and UI primitives for p1 Restaurant System."
 publish_to: 'none'
-version: 1.0.0
+version: 1.2.0
 
 environment:
   sdk: ^3.14.2
@@ -18,3 +18,10 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+
+flutter:
+  assets:
+    - assets/brand/qadora_logo.png
+    - assets/brand/qadora_logo_512.png
+    - assets/brand/qadora_logo_white.png
+    - assets/brand/qadora_logo.webp

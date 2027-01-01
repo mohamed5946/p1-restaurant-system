@@ -17,16 +17,86 @@ class ServerHealthStatus {
   });
 }
 
+/// Build-time test-mode guard. Trial builds pass
+/// `--dart-define=QADORA_TEST_MODE=true` (or QADORA_ENV=test); production
+/// builds never do, so a demo OTP code can never render in real mode even
+/// if a server response mistakenly includes one.
+const bool kQadoraTestModeBuild =
+    bool.fromEnvironment('QADORA_TEST_MODE') ||
+        String.fromEnvironment('QADORA_ENV') == 'test';
+
 class OtpChallengeResponse {
   final bool sent;
   final int expiresAt;
   final String? demoCode;
 
+  /// Server-declared delivery channel: 'test' | 'whatsapp_reverse' |
+  /// 'whatsapp' | 'sms' | 'none' (provider-ready, may be absent).
+  final String? channel;
+  final bool testMode;
+
+  /// Reverse-WhatsApp: restaurant number + challenge text the user sends
+  /// from their own number to prove ownership (no outbound SMS cost).
+  final String? whatsappNumber;
+  final String? whatsappMessage;
+
   const OtpChallengeResponse({
     required this.sent,
     required this.expiresAt,
     this.demoCode,
+    this.channel,
+    this.testMode = false,
+    this.whatsappNumber,
+    this.whatsappMessage,
   });
+
+  factory OtpChallengeResponse.fromJson(Map<String, dynamic> res) {
+    String? str(List<String> keys) {
+      for (final k in keys) {
+        final v = res[k]?.toString().trim();
+        if (v != null && v.isNotEmpty) return v;
+      }
+      return null;
+    }
+
+    final mode = str(const ['mode', 'environment', 'env'])?.toLowerCase();
+    return OtpChallengeResponse(
+      sent: res['sent'] == true,
+      expiresAt: ((res['expiresAt'] ?? 0) as num).toInt(),
+      demoCode: str(const ['demoCode', 'testCode', 'otpHint']),
+      channel: str(const ['channel', 'deliveryChannel', 'otpChannel']),
+      testMode: res['testMode'] == true ||
+          res['demo'] == true ||
+          mode == 'test' ||
+          mode == 'demo',
+      whatsappNumber: str(const [
+        'whatsappNumber',
+        'waNumber',
+        'reverseWhatsappNumber',
+        'restaurantWhatsapp',
+      ]),
+      whatsappMessage: str(const [
+        'whatsappMessage',
+        'challengeText',
+        'reverseWhatsappMessage',
+      ]),
+    );
+  }
+
+  bool get hasReverseWhatsapp =>
+      (whatsappNumber ?? '').trim().isNotEmpty;
+
+  /// The only code the UI may display: server test mode AND a test build.
+  String? visibleDemoCode({bool allowTestMode = kQadoraTestModeBuild}) {
+    if (!allowTestMode) return null;
+    if (!testMode && channel != 'test' && channel != 'demo') {
+      // A demoCode field alone still means the server is in hint/test
+      // mode; a production server never sends the field at all.
+      if (demoCode == null) return null;
+    }
+    final code = demoCode?.trim() ?? '';
+    return code.isEmpty ? null : code;
+  }
 }
 
 class OtpVerifyResult {
@@ -88,6 +158,13 @@ abstract class RealtimeEventsGateway {
   Future<RealtimeFeedModel> fetchEventsFeed({required int sinceSeq});
 
   Future<void> registerPushDeviceToken({
+    required String token,
+    String platform = 'android',
+  });
+
+  /// Delete this device's push token (logout) so order alerts never reach
+  /// the previous account on a shared device.
+  Future<void> unregisterPushDeviceToken({
     required String token,
     String platform = 'android',
   });

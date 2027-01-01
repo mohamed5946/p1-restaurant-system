@@ -18,7 +18,7 @@ on:
       release_tag:
         description: 'Release tag when publish_release is true'
         required: false
-        default: 'v1.1.0'
+        default: 'v1.2.0'
   push:
     branches:
       - main
@@ -78,6 +78,7 @@ jobs:
           Remove-Item -Recurse -Force lib
           Copy-Item -Recurse $env:RUNNER_TEMP\lib-backup lib
           Copy-Item $env:RUNNER_TEMP\pubspec-backup.yaml pubspec.yaml -Force
+          if (Test-Path assets\windows\app_icon.ico) { Copy-Item assets\windows\app_icon.ico windows\runner\resources\app_icon.ico -Force }
           flutter config --enable-windows-desktop
 
       - name: Install dependencies
@@ -91,8 +92,10 @@ jobs:
       - name: Build Windows release with pinned P1_API_URL
         working-directory: restaurant
         shell: pwsh
+        env:
+          QADORA_TEST_MODE: ${{ inputs.publish_release == 'true' && 'false' || 'true' }}
         run: |
-          flutter build windows --release --dart-define=P1_API_URL=$env:P1_API_URL
+          flutter build windows --release --dart-define=P1_API_URL=$env:P1_API_URL --dart-define=QADORA_TEST_MODE=$env:QADORA_TEST_MODE
 
       - name: Package installer with Inno Setup
         shell: pwsh
@@ -102,12 +105,13 @@ jobs:
           $iss = @"
           [Setup]
           AppName=Qadora Restaurant Manager
-          AppVersion=1.1.0
+          AppVersion=1.2.0
           AppPublisher=Mohamed El Sayed
           DefaultDirName={autopf}\Qadora Restaurant Manager
           DefaultGroupName=Qadora Restaurant Manager
           OutputDir=installer
-          OutputBaseFilename=Qadora-Restaurant-Setup-1.1.0
+          OutputBaseFilename=Qadora-Restaurant-Setup-1.2.0
+          SetupIconFile=restaurant\assets\windows\app_icon.ico
           Compression=lzma2
           SolidCompression=yes
           ArchitecturesAllowed=x64compatible
@@ -123,7 +127,7 @@ jobs:
 
           [Icons]
           Name: "{group}\Qadora Restaurant Manager"; Filename: "{app}\p1_restaurant.exe"
-          Name: "{autodesktop}\Qadora Restaurant Manager"; Filename: "{app}\p1_restaurant.exe"; Tasks: desktopicon
+          Name: "{autodesktop}\Qadora Restaurant Manager"; Filename: "{app}\p1_restaurant.exe"; IconFilename: "{app}\p1_restaurant.exe"; Tasks: desktopicon
 
           [Run]
           Filename: "{app}\p1_restaurant.exe"; Description: "Launch Qadora Restaurant Manager"; Flags: nowait postinstall skipifsilent
@@ -132,13 +136,13 @@ jobs:
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc installer.iss
-          Get-Item installer\Qadora-Restaurant-Setup-1.1.0.exe | Select-Object Name, Length
+          Get-Item installer\Qadora-Restaurant-Setup-1.2.0.exe | Select-Object Name, Length
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Qadora-Restaurant-Setup-1.1.0
-          path: installer/Qadora-Restaurant-Setup-1.1.0.exe
+          name: Qadora-Restaurant-Setup-1.2.0
+          path: installer/Qadora-Restaurant-Setup-1.2.0.exe
 
       - name: Publish installer to GitHub Release (ONLY on explicit publish_release dispatch)
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == 'true' && github.ref == 'refs/heads/main'
@@ -147,9 +151,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ inputs.release_tag }}"
-          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v1.1.0" }
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v1.2.0" }
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title "Qadora System $tag" --notes "Qadora Restaurant System release"
           }
-          gh release upload $tag installer/Qadora-Restaurant-Setup-1.1.0.exe --clobber
+          gh release upload $tag installer/Qadora-Restaurant-Setup-1.2.0.exe --clobber

@@ -187,16 +187,9 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen>
           subtitleAr: 'أدخل الكود المكون من 6 أرقام المرسل للرقم $phone',
           onVerifyCode: (code) =>
               vm.verifyIdentityOtp(code, phoneOverride: phone),
-          onRequestNewCode: () async {
-            await vm.requestIdentityOtp(phoneOverride: phone);
-            if (mounted) {
-              showFoodieToast(
-                context,
-                title: 'تم إرسال كود تحقق جديد',
-                icon: Icons.mark_email_read_rounded,
-              );
-            }
-          },
+          challenge: vm.lastOtpChallenge,
+          onRequestChallenge: () =>
+              vm.requestIdentityOtp(phoneOverride: phone),
           onVerifiedSuccess: () {
             showFoodieToast(
               context,

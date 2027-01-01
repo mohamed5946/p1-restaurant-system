@@ -67,6 +67,15 @@ class _CustomerFoodieAppState extends State<CustomerFoodieApp> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        unawaited(
+          precacheImage(
+            const AssetImage(
+              QadoraBrandMark.logoAsset,
+              package: QadoraBrandMark.logoPackage,
+            ),
+            context,
+          ),
+        );
         unawaited(widget.viewModel.bootstrap());
       }
     });
@@ -153,9 +162,19 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
     return Scaffold(
       extendBody: true,
       backgroundColor: FoodieColors.bg,
-      body: IndexedStack(
-        index: _tabIndex,
-        children: pages,
+      body: Column(
+        children: [
+          QadoraRealtimeBanner(
+            stateName: vm.realtimeState.name,
+            labelAr: vm.realtimeState.labelAr,
+          ),
+          Expanded(
+            child: IndexedStack(
+              index: _tabIndex,
+              children: pages,
+            ),
+          ),
+        ],
       ),
       bottomNavigationBar: FloatingPillNav(
         currentIndex: _tabIndex,

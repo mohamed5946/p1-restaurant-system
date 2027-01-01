@@ -37,7 +37,8 @@ class OwnerAdminTab extends StatelessWidget {
           subtitleAr:
               'يشترط السيرفر كود التحقق المكون من 6 أرقام لتفعيل جلسة العمليات الإدارية الحساسة',
           onVerifyCode: viewModel.verifyOwnerOtp,
-          onRequestNewCode: () => viewModel.requestOwnerVerificationOtp(),
+          challenge: viewModel.lastOtpChallenge,
+          onRequestChallenge: viewModel.requestOwnerVerificationOtp,
           onVerifiedSuccess: () {
             Future<void>.delayed(const Duration(milliseconds: 700), () {
               if (ctx.mounted) Navigator.of(ctx).pop();

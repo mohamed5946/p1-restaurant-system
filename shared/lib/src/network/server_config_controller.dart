@@ -137,6 +137,43 @@ class ServerConfigController extends ChangeNotifier {
     }
   }
 
+  Future<void> removeJsonCache(String key) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('${storagePrefix}_cache_$key');
+      await prefs.remove('${storagePrefix}_cache_${key}_saved_at');
+    } catch (_) {}
+  }
+
+  /// Stale-while-revalidate cache write: payload + save timestamp so the UI
+  /// can open instantly from the last snapshot and refresh behind it.
+  Future<void> writeTimestampedJsonCache(
+    String key,
+    Map<String, dynamic> data,
+  ) async {
+    await writeJsonCache(key, data);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(
+        '${storagePrefix}_cache_${key}_saved_at',
+        DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (_) {}
+  }
+
+  Future<({Map<String, dynamic> data, int savedAtMs})?> readTimestampedJsonCache(
+    String key,
+  ) async {
+    final data = await readJsonCache(key);
+    if (data == null) return null;
+    var savedAtMs = 0;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      savedAtMs = prefs.getInt('${storagePrefix}_cache_${key}_saved_at') ?? 0;
+    } catch (_) {}
+    return (data: data, savedAtMs: savedAtMs);
+  }
+
   Future<Map<String, dynamic>?> readJsonCache(String key) async {
     try {
       final prefs = await SharedPreferences.getInstance();

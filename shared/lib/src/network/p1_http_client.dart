@@ -106,6 +106,11 @@ class P1HttpClient {
   final String clientAppName;
   final Map<String, _CachedEtagEntry> _etagCache = <String, _CachedEtagEntry>{};
 
+  /// In-flight GET de-duplication: parallel callers asking for the same
+  /// resource share one network request instead of racing duplicates.
+  final Map<String, Future<Map<String, dynamic>>> _inFlightGets =
+      <String, Future<Map<String, dynamic>>>{};
+
   P1HttpClient({
     required this.config,
     required this.logger,
@@ -114,6 +119,53 @@ class P1HttpClient {
   }) : transport = transport ?? DartIoApiTransport();
 
   Future<Map<String, dynamic>> requestJson({
+    required String method,
+    required String path,
+    Map<String, dynamic>? body,
+    Uint8List? rawBytes,
+    String? contentTypeOverride,
+    Map<String, String>? extraHeaders,
+    bool authenticated = true,
+    bool useEtagCache = false,
+    DiagCategory category = DiagCategory.network,
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    if (method.toUpperCase() == 'GET' && rawBytes == null) {
+      final key = '$method $path auth=$authenticated user=${config.currentUser?.id ?? ''}';
+      final existing = _inFlightGets[key];
+      if (existing != null) return existing;
+      final future = _requestJsonInternal(
+        method: method,
+        path: path,
+        body: body,
+        rawBytes: rawBytes,
+        contentTypeOverride: contentTypeOverride,
+        extraHeaders: extraHeaders,
+        authenticated: authenticated,
+        useEtagCache: useEtagCache,
+        category: category,
+        timeout: timeout,
+      );
+      _inFlightGets[key] = future;
+      return future.whenComplete(() {
+        _inFlightGets.remove(key);
+      });
+    }
+    return _requestJsonInternal(
+      method: method,
+      path: path,
+      body: body,
+      rawBytes: rawBytes,
+      contentTypeOverride: contentTypeOverride,
+      extraHeaders: extraHeaders,
+      authenticated: authenticated,
+      useEtagCache: useEtagCache,
+      category: category,
+      timeout: timeout,
+    );
+  }
+
+  Future<Map<String, dynamic>> _requestJsonInternal({
     required String method,
     required String path,
     Map<String, dynamic>? body,
@@ -175,11 +227,15 @@ class P1HttpClient {
         if (useEtagCache && method.toUpperCase() == 'GET' && etag != null && etag.isNotEmpty) {
           _etagCache[cleanPath] = _CachedEtagEntry(etag: etag, decoded: decoded);
         }
-        logger.info(
-          category,
-          '$method $cleanPath (${raw.statusCode})',
-          'اكتمل في ${sw.elapsedMilliseconds} مللي ثانية',
-        );
+        // Quiet diagnostics: only slow successes are logged; failures
+        // always are (and identical repeats merge with a count).
+        if (sw.elapsedMilliseconds >= 1000) {
+          logger.warn(
+            category,
+            '$method $cleanPath (${raw.statusCode}) بطيء',
+            'اكتمل في ${sw.elapsedMilliseconds} مللي ثانية',
+          );
+        }
         return decoded;
       }
 

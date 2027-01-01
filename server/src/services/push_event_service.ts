@@ -1,5 +1,6 @@
 import type { IDatabaseAdapter } from '../contracts/database.ts';
 import type { UserRecord, UserRole } from '../domain/types.ts';
+import { FcmService, type FcmConfig, type FetchFn } from './fcm_service.ts';
 
 export type RealtimeSoundKey =
   | 'urgent_order'
@@ -20,25 +21,132 @@ export interface RealtimeEventPayload {
   readonly nowMs?: number;
 }
 
-export interface FcmPushEnvConfig {
-  readonly projectId?: string;
-  readonly bearerAccessToken?: string;
+/** @deprecated Use FcmConfig from fcm_service.ts. Kept for compatibility. */
+export type FcmPushEnvConfig = FcmConfig;
+
+/** Minimal viewer identity used for event visibility (WS attachment / feed). */
+export interface EventViewer {
+  readonly id: string;
+  readonly role: UserRole;
+  readonly branchId: string | null;
+  readonly isOnline: boolean;
+}
+
+export interface StoredRealtimeEvent {
+  readonly seq: number;
+  readonly eventType: string;
+  readonly orderId: string | null;
+  readonly branchId: string | null;
+  readonly customerId: string | null;
+  readonly courierId: string | null;
+  readonly targetRoles: readonly UserRole[];
+  readonly titleAr: string;
+  readonly bodyAr: string;
+  readonly soundKey: string;
+  readonly createdAt: number;
+}
+
+/** Wire shape sent to clients (feed + WebSocket). Never includes phone/PIN. */
+export function toClientEvent(event: StoredRealtimeEvent): Record<string, unknown> {
+  return {
+    seq: event.seq,
+    eventType: event.eventType,
+    orderId: event.orderId,
+    branchId: event.branchId,
+    titleAr: event.titleAr,
+    bodyAr: event.bodyAr,
+    soundKey: event.soundKey,
+    createdAt: event.createdAt,
+  };
+}
+
+export function rowToStoredEvent(row: Record<string, unknown>): StoredRealtimeEvent {
+  let roles: UserRole[] = [];
+  try {
+    roles = JSON.parse(String(row.target_roles_json || '[]')) as UserRole[];
+  } catch {
+    roles = [];
+  }
+  return {
+    seq: Number(row.seq),
+    eventType: String(row.event_type),
+    orderId: row.order_id ? String(row.order_id) : null,
+    branchId: row.branch_id ? String(row.branch_id) : null,
+    customerId: row.customer_id ? String(row.customer_id) : null,
+    courierId: row.courier_id ? String(row.courier_id) : null,
+    targetRoles: roles,
+    titleAr: String(row.title_ar),
+    bodyAr: String(row.body_ar),
+    soundKey: String(row.sound_key ?? 'order_update'),
+    createdAt: Number(row.created_at),
+  };
+}
+
+/**
+ * Single source of truth for who may receive an event. Used by the feed,
+ * the WebSocket hub catch-up/live fan-out, and FCM targeting.
+ * Fail-closed: branch staff without a branch, customers who do not own the
+ * order, and offline couriers (for unassigned ready events) get nothing.
+ */
+export function isEventVisibleToViewer(
+  event: Pick<StoredRealtimeEvent, 'targetRoles' | 'branchId' | 'customerId' | 'courierId'>,
+  viewer: EventViewer,
+): boolean {
+  if (!event.targetRoles.includes(viewer.role)) return false;
+  if (viewer.role === 'owner') return true;
+  if (viewer.role === 'customer') {
+    return Boolean(event.customerId) && event.customerId === viewer.id;
+  }
+  if (viewer.role === 'branch_staff') {
+    return Boolean(viewer.branchId && event.branchId && event.branchId === viewer.branchId);
+  }
+  if (viewer.role === 'courier') {
+    if (event.courierId) return event.courierId === viewer.id;
+    return viewer.isOnline;
+  }
+  return false;
+}
+
+/** Publisher into the Durable Object hub (injected by worker.ts). */
+export interface RealtimePublisher {
+  publish(event: StoredRealtimeEvent): Promise<void>;
+}
+
+export interface PushEventServiceOptions {
+  readonly fcm?: FcmConfig;
+  readonly fetchFn?: FetchFn;
+  readonly realtimePublisher?: RealtimePublisher;
+  /**
+   * Worker ExecutionContext.waitUntil: when provided, live/FCM fan-out runs
+   * after the response so order creation never waits on push delivery.
+   * The D1 event insert itself is always awaited (source of truth).
+   */
+  readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 /**
  * Push & Realtime Event Bus:
- * 1. Persists lightweight cursor-indexed events in `realtime_events` for SSE / instant delta feed
- *    (replaces wasteful full-payload polling on Cloudflare Workers free tier).
- * 2. Registers device FCM tokens in `push_device_tokens` and dispatches FCM HTTP v1 pushes
- *    automatically when `FCM_PROJECT_ID` + access token are configured in Worker secrets.
+ * 1. Persists cursor-indexed events in `realtime_events` (catch-up feed).
+ * 2. Publishes live to the Durable Object WebSocket hub (server push, no polling).
+ * 3. Dispatches FCM HTTP v1 background pushes when configured, deleting
+ *    dead registration tokens reported by FCM.
  */
 export class PushEventService {
   private readonly db: IDatabaseAdapter;
-  private readonly fcm?: FcmPushEnvConfig;
+  private readonly fcm: FcmService;
+  private readonly realtimePublisher?: RealtimePublisher;
+  private readonly waitUntil?: (promise: Promise<unknown>) => void;
 
-  constructor(db: IDatabaseAdapter, fcm?: FcmPushEnvConfig) {
+  constructor(db: IDatabaseAdapter, options: PushEventServiceOptions | FcmConfig = {}) {
     this.db = db;
-    this.fcm = fcm;
+    // Back-compat: old callers passed a bare FcmConfig as the 2nd argument.
+    const opts: PushEventServiceOptions =
+      'projectId' in options || 'bearerAccessToken' in options
+        ? { fcm: options as FcmConfig }
+        : (options as PushEventServiceOptions);
+    this.fcm = new FcmService(opts.fcm ?? {}, opts.fetchFn);
+    this.realtimePublisher = opts.realtimePublisher;
+    this.waitUntil = opts.waitUntil;
   }
 
   async registerDeviceToken(params: {
@@ -72,14 +180,46 @@ export class PushEventService {
     );
   }
 
-  async emit(event: RealtimeEventPayload): Promise<void> {
+  /** Remove one of the caller's own tokens (logout / token rotation). */
+  async unregisterDeviceToken(params: {
+    readonly user: UserRecord;
+    readonly token: string;
+  }): Promise<boolean> {
+    const res = await this.db.execute(
+      'DELETE FROM push_device_tokens WHERE token = ? AND user_id = ?',
+      [params.token.trim(), params.user.id],
+    );
+    return res.changes > 0;
+  }
+
+  /** Atomically replace an old token with the refreshed one for this user. */
+  async refreshDeviceToken(params: {
+    readonly user: UserRecord;
+    readonly oldToken?: string;
+    readonly newToken: string;
+    readonly platform?: string;
+    readonly nowMs?: number;
+  }): Promise<void> {
+    await this.registerDeviceToken({
+      user: params.user,
+      token: params.newToken,
+      platform: params.platform,
+      nowMs: params.nowMs,
+    });
+    if (params.oldToken && params.oldToken.trim() !== params.newToken.trim()) {
+      await this.unregisterDeviceToken({ user: params.user, token: params.oldToken });
+    }
+  }
+
+  async emit(event: RealtimeEventPayload): Promise<StoredRealtimeEvent> {
     const nowMs = event.nowMs ?? Date.now();
     const sound = event.soundKey ?? 'order_update';
-    await this.db.execute(
+    const inserted = await this.db.queryFirst<{ seq: number }>(
       `INSERT INTO realtime_events (
          event_type, order_id, branch_id, customer_id, courier_id,
          target_roles_json, title_ar, body_ar, sound_key, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING seq`,
       [
         event.eventType,
         event.orderId ?? null,
@@ -93,16 +233,40 @@ export class PushEventService {
         nowMs,
       ],
     );
+    const stored: StoredRealtimeEvent = {
+      seq: Number(inserted?.seq ?? 0),
+      eventType: event.eventType,
+      orderId: event.orderId ?? null,
+      branchId: event.branchId ?? null,
+      customerId: event.customerId ?? null,
+      courierId: event.courierId ?? null,
+      targetRoles: event.targetRoles,
+      titleAr: event.titleAr,
+      bodyAr: event.bodyAr,
+      soundKey: sound,
+      createdAt: nowMs,
+    };
 
-    // Opportunistic housekeeping: keep only latest 500 events so D1 storage stays tiny
-    await this.db.execute(
-      `DELETE FROM realtime_events
-       WHERE seq < COALESCE((SELECT MAX(seq) - 500 FROM realtime_events), 0)`,
-    );
-
-    if (this.fcm?.projectId && this.fcm?.bearerAccessToken) {
-      await this.dispatchFcmIfConfigured(event).catch(() => {});
+    // Retention: keep latest ~1000 events; cheap indexed delete, only when
+    // the table has clearly grown past the window (seq modulo gate).
+    if (stored.seq > 0 && stored.seq % 50 === 0) {
+      await this.db
+        .execute(
+          `DELETE FROM realtime_events
+           WHERE seq < COALESCE((SELECT MAX(seq) - 1000 FROM realtime_events), 0)`,
+        )
+        .catch(() => {});
     }
+
+    // Live WebSocket fan-out and background FCM run in parallel; neither may
+    // fail or (when waitUntil exists) delay the order operation.
+    const fanOut = Promise.allSettled([
+      this.realtimePublisher ? this.realtimePublisher.publish(stored) : Promise.resolve(),
+      this.fcm.configured ? this.dispatchFcm(stored) : Promise.resolve(),
+    ]);
+    if (this.waitUntil) this.waitUntil(fanOut);
+    else await fanOut;
+    return stored;
   }
 
   async listEventsForUser(params: {
@@ -113,103 +277,98 @@ export class PushEventService {
     readonly latestSeq: number;
     readonly events: Array<Record<string, unknown>>;
   }> {
-    const headRow = await this.db.queryFirst<{ max_seq: number | null }>(
-      'SELECT MAX(seq) AS max_seq FROM realtime_events',
-    );
-    const latestSeq = Number(headRow?.max_seq ?? 0);
-
-    if (params.sinceSeq >= latestSeq) {
-      return { latestSeq, events: [] };
-    }
-
+    const since = Math.max(0, Math.floor(params.sinceSeq) || 0);
     const rows = await this.db.queryAll<Record<string, unknown>>(
       `SELECT * FROM realtime_events
        WHERE seq > ?
        ORDER BY seq ASC
        LIMIT ?`,
-      [Math.max(0, Math.floor(params.sinceSeq)), Math.min(100, params.limit ?? 40)],
+      [since, Math.min(200, Math.max(1, params.limit ?? 100))],
     );
-
-    const filtered = rows.filter((r) => this.isVisibleToViewer(r, params.viewer));
+    let latestSeq = since;
+    if (rows.length > 0) {
+      latestSeq = Number(rows[rows.length - 1].seq);
+      // If we returned a full page there may be more; report the true head so
+      // the client knows to page again immediately.
+      if (rows.length >= Math.min(200, Math.max(1, params.limit ?? 100))) {
+        const head = await this.db.queryFirst<{ max_seq: number | null }>(
+          'SELECT MAX(seq) AS max_seq FROM realtime_events',
+        );
+        latestSeq = Math.max(latestSeq, Number(head?.max_seq ?? latestSeq));
+      }
+    } else {
+      const head = await this.db.queryFirst<{ max_seq: number | null }>(
+        'SELECT MAX(seq) AS max_seq FROM realtime_events',
+      );
+      latestSeq = Math.max(since, Number(head?.max_seq ?? 0));
+    }
+    const viewer: EventViewer = {
+      id: params.viewer.id,
+      role: params.viewer.role,
+      branchId: params.viewer.branchId,
+      isOnline: params.viewer.isOnline,
+    };
     return {
       latestSeq,
-      events: filtered.map((r) => ({
-        seq: Number(r.seq),
-        eventType: String(r.event_type),
-        orderId: r.order_id ? String(r.order_id) : null,
-        branchId: r.branch_id ? String(r.branch_id) : null,
-        titleAr: String(r.title_ar),
-        bodyAr: String(r.body_ar),
-        soundKey: String(r.sound_key ?? 'order_update'),
-        createdAt: Number(r.created_at),
-      })),
+      events: rows
+        .map(rowToStoredEvent)
+        .filter((e) => isEventVisibleToViewer(e, viewer))
+        .map(toClientEvent),
     };
   }
 
-  private isVisibleToViewer(row: Record<string, unknown>, viewer: UserRecord): boolean {
-    const roles = JSON.parse(String(row.target_roles_json || '[]')) as UserRole[];
-    if (!roles.includes(viewer.role)) return false;
-
-    if (viewer.role === 'owner') return true;
-    if (viewer.role === 'customer') {
-      return String(row.customer_id ?? '') === viewer.id;
-    }
-    if (viewer.role === 'branch_staff') {
-      return Boolean(viewer.branchId && row.branch_id && String(row.branch_id) === viewer.branchId);
-    }
-    if (viewer.role === 'courier') {
-      if (!viewer.isOnline && !row.courier_id) return false;
-      if (row.courier_id) {
-        return String(row.courier_id) === viewer.id;
-      }
-      return true;
-    }
-    return false;
-  }
-
-  private async dispatchFcmIfConfigured(event: RealtimeEventPayload): Promise<void> {
-    if (!this.fcm?.projectId || !this.fcm?.bearerAccessToken) return;
-
-    const tokensRows = await this.db.queryAll<{
+  private async dispatchFcm(event: StoredRealtimeEvent): Promise<void> {
+    // Targeted query instead of scanning every token: role filter in SQL,
+    // ownership/branch/online rules in the shared visibility function.
+    const rolePlaceholders = event.targetRoles.map(() => '?').join(', ');
+    if (event.targetRoles.length === 0) return;
+    const rows = await this.db.queryAll<{
       token: string;
       user_id: string;
       role: UserRole;
       branch_id: string | null;
-    }>('SELECT token, user_id, role, branch_id FROM push_device_tokens');
+      is_online: number | null;
+    }>(
+      `SELECT t.token, t.user_id, t.role, t.branch_id, u.is_online
+       FROM push_device_tokens t
+       LEFT JOIN users u ON u.id = t.user_id
+       WHERE t.role IN (${rolePlaceholders})`,
+      [...event.targetRoles],
+    );
+    const targets = rows.filter((t) =>
+      isEventVisibleToViewer(event, {
+        id: t.user_id,
+        role: t.role,
+        branchId: t.branch_id,
+        isOnline: Number(t.is_online ?? 0) === 1,
+      }),
+    );
 
-    const targets = tokensRows.filter((t) => {
-      if (!event.targetRoles.includes(t.role)) return false;
-      if (t.role === 'owner') return true;
-      if (t.role === 'customer') return t.user_id === event.customerId;
-      if (t.role === 'branch_staff') return Boolean(t.branch_id && event.branchId && t.branch_id === event.branchId);
-      if (t.role === 'courier') return !event.courierId || t.user_id === event.courierId;
-      return false;
-    });
-
-    const endpoint = `https://fcm.googleapis.com/v1/projects/${this.fcm.projectId}/messages:send`;
-    for (const target of targets) {
-      await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.fcm.bearerAccessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: {
+    const CONCURRENCY = 10;
+    for (let i = 0; i < targets.length; i += CONCURRENCY) {
+      const chunk = targets.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(
+        chunk.map(async (target) => ({
+          target,
+          result: await this.fcm.send({
             token: target.token,
-            notification: {
-              title: event.titleAr,
-              body: event.bodyAr,
-            },
-            data: {
-              eventType: event.eventType,
-              orderId: event.orderId ?? '',
-              branchId: event.branchId ?? '',
-              soundKey: event.soundKey ?? 'order_update',
-            },
-          },
-        }),
-      });
+            titleAr: event.titleAr,
+            bodyAr: event.bodyAr,
+            eventType: event.eventType,
+            orderId: event.orderId,
+            branchId: event.branchId,
+            soundKey: event.soundKey,
+            seq: event.seq,
+          }),
+        })),
+      );
+      const dead = results.filter((r) => r.result.invalidToken).map((r) => r.target.token);
+      if (dead.length > 0) {
+        const placeholders = dead.map(() => '?').join(', ');
+        await this.db
+          .execute(`DELETE FROM push_device_tokens WHERE token IN (${placeholders})`, dead)
+          .catch(() => {});
+      }
     }
   }
 }

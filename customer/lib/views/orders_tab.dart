@@ -397,7 +397,7 @@ class _OrderTrackingCard extends StatelessWidget {
           ),
           Text(
             P1Formatters.toWesternDigits(
-              '${P1Formatters.formatArabicMonthDate(order.createdAt)} · الزمن المقدر ~${order.etaMinutes} دقيقة',
+              '${P1Formatters.formatArabicMonthDate(order.createdAt)} · الزمن المقدر ${QadoraLayout.formatEtaAr(order.etaMinutes)}',
             ),
             style: const TextStyle(
               fontSize: 11.5,

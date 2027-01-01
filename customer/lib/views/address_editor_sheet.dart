@@ -212,7 +212,7 @@ Future<void> showManualBranchPickerSheet(
                                   const SizedBox(height: 2),
                                   Text(
                                     P1Formatters.toWesternDigits(
-                                      '${cand.etaMinutes} دقيقة · ${cand.distanceKm.toStringAsFixed(1)} كم · ${branch.addressAr}',
+                                      '${QadoraLayout.formatEtaAr(cand.etaMinutes)} · ${cand.distanceKm.toStringAsFixed(1)} كم · ${branch.addressAr}',
                                     ),
                                     softWrap: true,
                                     style: const TextStyle(

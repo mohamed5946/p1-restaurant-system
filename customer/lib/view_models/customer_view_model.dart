@@ -179,10 +179,21 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
   int _idempotencySeq = 0;
   int _cartSeq = 0;
   int _addressSeq = 0;
-  int _lastEventCursor = 0;
-
-  Timer? _eventSyncTimer;
   bool _disposed = false;
+
+  /// Live WebSocket sync (no routine polling). Created lazily so tests
+  /// without an events gateway never open a socket.
+  RealtimeSyncController? _realtime;
+  late final PushTokenRegistrar pushRegistrar = PushTokenRegistrar(
+    gateway: eventsGateway,
+    logger: logger,
+  );
+
+  OtpChallengeResponse? _lastOtpChallenge;
+  OtpChallengeResponse? get lastOtpChallenge => _lastOtpChallenge;
+
+  RealtimeConnectionState get realtimeState =>
+      _realtime?.state ?? RealtimeConnectionState.disconnected;
 
   // Per-tab first-entry stagger registries so scrolling never re-hides items
   final FirstEntryRegistry homeMenuStaggerRegistry = FirstEntryRegistry();
@@ -206,8 +217,9 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
     final active = state == AppLifecycleState.resumed;
     if (_appInForeground == active) return;
     _appInForeground = active;
-    _syncRealtimeFeed();
     if (active && isLoggedIn) {
+      // Resume: one catch-up + socket reconnect, not a polling loop.
+      unawaited(_realtime?.refreshNow() ?? Future<void>.value());
       unawaited(refreshOrdersAndNotifications(silent: true));
     }
   }
@@ -224,7 +236,7 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (!config.isLoggedIn) {
-      _stopRealtimeFeed();
+      unawaited(_stopRealtimeFeed());
     }
     notifyListeners();
   }
@@ -264,7 +276,8 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
 
   RoutingResolutionModel? get routing => _routing;
   BranchModel? get selectedBranch => _routing?.selectedBranch;
-  int get currentEtaMinutes => _routing?.etaMinutes ?? 20;
+  int get currentEtaMinutes =>
+      QadoraLayout.clampEtaMinutes(_routing?.etaMinutes ?? 20);
   double get currentDistanceKm => _routing?.distanceKm ?? 0.0;
   List<BranchCandidateModel> get branchCandidates =>
       _routing?.candidates ?? const <BranchCandidateModel>[];
@@ -501,6 +514,14 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
       if (cachedRouting != null && _routing == null) {
         _routing = RoutingResolutionModel.fromJson(cachedRouting);
       }
+      // Instant orders from cache, refreshed in the background (SWR).
+      final gw = customerGateway;
+      if (gw is RemoteCustomerGateway && _orders.isEmpty) {
+        final cachedOrders = await gw.loadCachedMyOrders();
+        if (cachedOrders != null && cachedOrders.isNotEmpty) {
+          _orders = cachedOrders;
+        }
+      }
     } catch (e) {
       logger.warn(DiagCategory.cache, 'قراءة بيانات العميل المحلية', '$e');
     }
@@ -543,59 +564,44 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _syncRealtimeFeed() {
-    _stopRealtimeFeed();
     if (!enablePeriodicOrderRefresh ||
         !isLoggedIn ||
         !_autoRefreshOrders ||
-        !_appInForeground) {
+        eventsGateway == null) {
+      unawaited(_stopRealtimeFeed());
       return;
     }
-    // Lightweight cursor-based event feed check when active orders exist; calmer interval otherwise.
-    final interval = activeOrdersCount > 0
-        ? const Duration(seconds: 10)
-        : const Duration(seconds: 35);
-    _eventSyncTimer = Timer.periodic(interval, (_) {
-      if (isLoggedIn && !_loadingOrders && _appInForeground) {
-        unawaited(_pumpEventCursorOrOrders());
-      }
-    });
+    _realtime ??= RealtimeSyncController(
+      config: config,
+      eventsGateway: eventsGateway,
+      logger: logger,
+      onEvents: _onRealtimeEvents,
+    )..addListener(notifyListeners);
+    unawaited(_realtime!.start());
+    unawaited(QadoraLocalAlerts.requestPermission());
   }
 
-  Future<void> _pumpEventCursorOrOrders() async {
-    final gw = eventsGateway;
-    if (gw != null) {
-      try {
-        final feed = await gw.fetchEventsFeed(sinceSeq: _lastEventCursor);
-        if (feed.events.isNotEmpty) {
-          final hadInitialCursor = _lastEventCursor > 0;
-          _lastEventCursor = feed.latestSeq;
-          await refreshOrdersAndNotifications(silent: true);
-          if (hadInitialCursor) {
-            final urgent = feed.events.any(
-              (e) =>
-                  e.eventType.contains('failed') ||
-                  e.eventType.contains('cancelled'),
-            );
-            unawaited(
-              QadoraAlertCue.play(
-                urgent ? 'alert_warning' : 'order_update',
-              ),
-            );
-          }
-        } else if (feed.latestSeq > _lastEventCursor) {
-          _lastEventCursor = feed.latestSeq;
-        }
-        return;
-      } catch (_) {
-        // Fall through to orders refresh if event endpoint fails transiently
-      }
-    }
+  Future<void> _onRealtimeEvents(
+    List<RealtimeEventModel> events, {
+    required bool isCatchUp,
+  }) async {
     await refreshOrdersAndNotifications(silent: true);
+    if (!_appInForeground) return;
+    final urgent = events.any(
+      (e) =>
+          e.eventType.contains('failed') || e.eventType.contains('cancelled'),
+    );
+    final latest = events.last;
+    await QadoraLocalAlerts.showUrgent(
+      titleAr: latest.titleAr.isEmpty ? 'قدورة — تحديث طلبك' : latest.titleAr,
+      bodyAr: latest.bodyAr,
+      soundKey: urgent ? 'alert_warning' : latest.soundKey,
+      orderId: latest.orderId,
+    );
   }
 
-  void _stopRealtimeFeed() {
-    _eventSyncTimer?.cancel();
-    _eventSyncTimer = null;
+  Future<void> _stopRealtimeFeed() async {
+    await _realtime?.stop();
   }
 
   Future<void> setAutoRefreshOrders(bool enabled) async {
@@ -657,7 +663,13 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
     final phone = P1Formatters.toWesternDigits(
       (phoneOverride ?? currentUser?.phone ?? '').trim(),
     );
-    return authGateway.requestOtp(phone: phone, purpose: 'identity_verify');
+    final challenge = await authGateway.requestOtp(
+      phone: phone,
+      purpose: 'identity_verify',
+    );
+    _lastOtpChallenge = challenge;
+    notifyListeners();
+    return challenge;
   }
 
   Future<OtpVerifyResult> verifyIdentityOtp(
@@ -699,14 +711,14 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> logout() async {
-    _stopRealtimeFeed();
+    await pushRegistrar.unregisterOnLogout();
+    await _realtime?.stop(resetCursor: true);
     _cart.clear();
     _orders = <OrderModel>[];
     _notifications = <AppNotificationModel>[];
     _lastPlacedOrder = null;
     _pendingCheckoutIdempotencyKey = null;
     _pendingCheckoutFingerprint = null;
-    _lastEventCursor = 0;
     await config.clearSession();
     notifyListeners();
   }
@@ -1285,7 +1297,6 @@ class CustomerViewModel extends ChangeNotifier with WidgetsBindingObserver {
       _orders = results[0] as List<OrderModel>;
       _notifications = results[1] as List<AppNotificationModel>;
       _ordersErrorAr = null;
-      _syncRealtimeFeed();
     } on ApiException catch (e) {
       _ordersErrorAr = e.messageAr;
     } catch (e) {

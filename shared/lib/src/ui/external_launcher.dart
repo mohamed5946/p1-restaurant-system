@@ -30,6 +30,33 @@ class ExternalLauncher {
     }
   }
 
+  static Future<bool> openUrl(String url) async {
+    final clean = url.trim();
+    if (clean.isEmpty) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('openUrl', <String, dynamic>{
+        'url': clean,
+      });
+      return res == true;
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: clean));
+      return false;
+    }
+  }
+
+  /// Reverse-WhatsApp OTP: opens WhatsApp with the challenge prefilled so
+  /// the user sends it from their own number to the restaurant number.
+  static Future<bool> openWhatsApp({
+    required String number,
+    required String message,
+  }) async {
+    final digits = number.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return false;
+    final url =
+        'https://wa.me/$digits?text=${Uri.encodeQueryComponent(message)}';
+    return openUrl(url);
+  }
+
   static Future<bool> dialPhone(String phone) async {
     final clean = phone.trim();
     if (clean.isEmpty) return false;

@@ -437,7 +437,7 @@ class _HomeTabState extends State<HomeTab> {
                     16,
                     14,
                     16,
-                    vm.cart.isNotEmpty ? 168 : 112,
+                    vm.cart.isNotEmpty ? 188 : QadoraLayout.bottomClearance,
                   ),
                   children: [
                     if (vm.catalogErrorAr != null)

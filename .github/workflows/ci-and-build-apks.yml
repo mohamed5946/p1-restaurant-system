@@ -18,7 +18,7 @@ on:
       release_tag:
         description: 'Release tag when publish_release is true'
         required: false
-        default: 'v1.1.0'
+        default: 'v1.2.0'
   push:
     branches:
       - main
@@ -67,7 +67,7 @@ jobs:
 
       - name: Run deterministic server test suite
         working-directory: server
-        run: node --test tests/p1_server.test.ts tests/e2e_realistic_flow.test.ts
+        run: node --test tests/p1_server.test.ts tests/e2e_realistic_flow.test.ts tests/qadora_update.test.ts
 
   shared-tests:
     name: Shared Package Analyze & Tests
@@ -164,11 +164,13 @@ jobs:
         working-directory: ${{ matrix.app }}
         env:
           QADORA_REQUIRE_RELEASE_SIGNING: ${{ inputs.publish_release == 'true' && 'true' || 'false' }}
+          QADORA_TEST_MODE: ${{ inputs.publish_release == 'true' && 'false' || 'true' }}
         run: |
           flutter build apk --release \
             --target-platform android-arm64 \
             --split-per-abi \
-            --dart-define=P1_API_URL="${P1_API_URL}"
+            --dart-define=P1_API_URL="${P1_API_URL}" \
+            --dart-define=QADORA_TEST_MODE="${QADORA_TEST_MODE}"
 
       - name: Verify APK contains ONLY arm64-v8a native ABI
         working-directory: ${{ matrix.app }}
@@ -198,7 +200,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ inputs.release_tag || 'v1.1.0' }}"
+          TAG="${{ inputs.release_tag || 'v1.2.0' }}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --target "${{ github.sha }}" \

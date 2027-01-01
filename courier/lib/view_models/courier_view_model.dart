@@ -51,9 +51,21 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   String? _settlementSuccessAr;
   CourierCashSummaryModel? _cashSummary;
 
-  int _lastEventCursor = 0;
-  Timer? _pollTimer;
   bool _disposed = false;
+
+  /// Live WebSocket sync replacing the old polling timer.
+  /// [autoPollInterval] is retained only as an enable/disable switch for
+  /// call-site compatibility (null = realtime off, used by tests).
+  RealtimeSyncController? _realtime;
+  late final PushTokenRegistrar pushRegistrar = PushTokenRegistrar(
+    gateway: eventsGateway,
+    logger: logger,
+  );
+  OtpChallengeResponse? _lastOtpChallenge;
+
+  RealtimeConnectionState get realtimeState =>
+      _realtime?.state ?? RealtimeConnectionState.disconnected;
+  OtpChallengeResponse? get lastOtpChallenge => _lastOtpChallenge;
 
   CourierViewModel({
     required this.config,
@@ -78,8 +90,8 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
     final active = state == AppLifecycleState.resumed;
     if (_appInForeground == active) return;
     _appInForeground = active;
-    _configureRealtimeSync();
     if (active && config.isLoggedIn) {
+      unawaited(_realtime?.refreshNow() ?? Future<void>.value());
       unawaited(refreshWorkspace(silent: true));
     }
   }
@@ -159,8 +171,7 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
 
   void _handleConfigChanged() {
     if (!config.isLoggedIn) {
-      _pollTimer?.cancel();
-      _pollTimer = null;
+      unawaited(_realtime?.stop() ?? Future<void>.value());
       _workspaceBootstrapped = false;
     } else {
       _syncCoordinatesFromUser();
@@ -170,55 +181,48 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _configureRealtimeSync() {
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    final interval = autoPollInterval;
-    if (interval == null || !config.isLoggedIn || !_appInForeground) return;
-    _pollTimer = Timer.periodic(interval, (_) {
-      if (config.isLoggedIn &&
-          _appInForeground &&
-          !_isLoadingOrders &&
-          !_isDeliveringPin &&
-          !_isReportingFailure) {
-        unawaited(_pumpEventsOrRefresh());
-      }
-    });
+    if (autoPollInterval == null || !config.isLoggedIn || eventsGateway == null) {
+      return;
+    }
+    _realtime ??= RealtimeSyncController(
+      config: config,
+      eventsGateway: eventsGateway,
+      logger: logger,
+      onEvents: _onRealtimeEvents,
+    )..addListener(_safeNotify);
+    unawaited(_realtime!.start());
+    unawaited(QadoraLocalAlerts.requestPermission());
   }
 
-  Future<void> _pumpEventsOrRefresh() async {
-    final gw = eventsGateway;
-    if (gw != null) {
-      try {
-        final feed = await gw.fetchEventsFeed(sinceSeq: _lastEventCursor);
-        if (feed.events.isNotEmpty) {
-          final hadCursor = _lastEventCursor > 0;
-          _lastEventCursor = feed.latestSeq;
-          await refreshWorkspace(silent: true);
-          if (hadCursor) {
-            final isReadyAlert = feed.events.any(
-              (e) => e.eventType == 'order.ready',
-            );
-            unawaited(
-              QadoraAlertCue.play(
-                isReadyAlert ? 'urgent_order' : 'order_update',
-              ),
-            );
-          }
-        } else if (feed.latestSeq > _lastEventCursor) {
-          _lastEventCursor = feed.latestSeq;
-        }
-        return;
-      } catch (_) {
-        // Fallback to direct refresh on transient feed failure
-      }
-    }
+  Future<void> _onRealtimeEvents(
+    List<RealtimeEventModel> events, {
+    required bool isCatchUp,
+  }) async {
     await refreshWorkspace(silent: true);
+    if (!_appInForeground) return;
+    final isReadyOrAssigned = events.any(
+      (e) =>
+          e.eventType == 'order.ready' ||
+          e.eventType.contains('assigned') ||
+          e.eventType.contains('ready'),
+    );
+    final latest = events.last;
+    await QadoraLocalAlerts.showUrgent(
+      titleAr: latest.titleAr.isEmpty
+          ? (isReadyOrAssigned
+              ? 'قدورة — طلب جاهز للاستلام'
+              : 'قدورة — تحديث طلب')
+          : latest.titleAr,
+      bodyAr: latest.bodyAr,
+      soundKey: isReadyOrAssigned ? 'urgent_order' : latest.soundKey,
+      orderId: latest.orderId,
+    );
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _pollTimer?.cancel();
+    unawaited(_realtime?.stop() ?? Future<void>.value());
     WidgetsBinding.instance.removeObserver(this);
     config.removeListener(_handleConfigChanged);
     super.dispose();
@@ -259,7 +263,32 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> ensureWorkspaceLoaded() async {
     if (_workspaceBootstrapped || !config.isLoggedIn) return;
     _workspaceBootstrapped = true;
+    await _loadCachedWorkspace();
+    _safeNotify();
     await refreshWorkspace(silent: false);
+    _configureRealtimeSync();
+  }
+
+  Future<void> _loadCachedWorkspace() async {
+    final gw = courierGateway;
+    if (gw is! RemoteCourierGateway) return;
+    try {
+      final results = await Future.wait<Object?>(<Future<Object?>>[
+        gw.loadCachedReadyOrders(),
+        gw.loadCachedMyOrders(),
+        gw.loadCachedCashSummary(),
+      ]);
+      final ready = results[0] as List<OrderModel>?;
+      final mine = results[1] as List<OrderModel>?;
+      final cash = results[2] as CourierCashSummaryModel?;
+      if (isOnline && ready != null && ready.isNotEmpty) {
+        _readyOrders = ready.map(_sanitizeCourierOrder).toList();
+      }
+      if (mine != null && mine.isNotEmpty) {
+        _myOrders = mine.map(_sanitizeCourierOrder).toList();
+      }
+      if (cash != null) _cashSummary = cash;
+    } catch (_) {}
   }
 
   /// Enforces strict privacy guarantee:
@@ -444,8 +473,8 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> logout() async {
-    _pollTimer?.cancel();
-    _pollTimer = null;
+    await pushRegistrar.unregisterOnLogout();
+    await _realtime?.stop(resetCursor: true);
     _workspaceBootstrapped = false;
     _currentTabIndex = 0;
     _readyOrders = const <OrderModel>[];
@@ -456,7 +485,6 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
     _pinErrorAr = null;
     _settlementErrorAr = null;
     _settlementSuccessAr = null;
-    _lastEventCursor = 0;
     await config.clearSession();
     _safeNotify();
   }
@@ -906,6 +934,7 @@ class CourierViewModel extends ChangeNotifier with WidgetsBindingObserver {
         phone: user.phone,
         purpose: 'identity_verify',
       );
+      _lastOtpChallenge = res;
       _safeNotify();
       return res;
     } on ApiException catch (e) {

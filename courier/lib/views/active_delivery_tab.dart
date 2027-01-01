@@ -21,6 +21,7 @@ const List<String> _failureReasonPresets = <String>[
 /// - Soft rose-red Failed Delivery & Return to Branch button with mandatory reason modal
 /// - Locked Return-to-Branch screen when `status == returningToBranch` until branch confirms receipt
 class ActiveDeliveryTab extends StatelessWidget {
+  static final GlobalKey _pinCardKey = GlobalKey();
   final CourierViewModel viewModel;
 
   const ActiveDeliveryTab({
@@ -299,9 +300,12 @@ class ActiveDeliveryTab extends StatelessWidget {
       active.totalPiasters,
     );
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 118),
-      child: Column(
+    return Column(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+            child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // 1. Qadora Royal Purple Header + Active Status Pill + Dark COD Card
@@ -981,6 +985,7 @@ class ActiveDeliveryTab extends StatelessWidget {
 
             // 4. 4-Digit Delivery Confirmation Section (Always starts empty, zero prefill!)
             DeliveryPinConfirmationCard(
+              key: _pinCardKey,
               cashToCollectPiasters: active.totalPiasters,
               isSubmitting: viewModel.isDeliveringPin,
               errorMessageAr: viewModel.pinErrorAr,
@@ -1037,7 +1042,78 @@ class ActiveDeliveryTab extends StatelessWidget {
             ),
           ],
         ],
-      ),
+            ),
+          ),
+        ),
+        if (!isReturning)
+          QadoraStickyActionBar(
+            child: Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 50,
+                    child: ElevatedButton.icon(
+                      key: const ValueKey<String>('sticky_finish_delivery_btn'),
+                      onPressed: viewModel.isDeliveringPin
+                          ? null
+                          : () {
+                              final pinContext = _pinCardKey.currentContext;
+                              if (pinContext != null) {
+                                Scrollable.ensureVisible(
+                                  pinContext,
+                                  duration: const Duration(milliseconds: 420),
+                                  curve: Curves.easeOutCubic,
+                                  alignment: 0.15,
+                                );
+                              }
+                            },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: CourierPalette.gold,
+                        foregroundColor: CourierPalette.goldInk,
+                        elevation: 0,
+                        shape: const StadiumBorder(),
+                      ),
+                      icon: const Icon(Icons.pin_outlined, size: 19),
+                      label: const Text(
+                        'إنهاء التوصيل بالكود',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 50,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey<String>('sticky_failed_delivery_btn'),
+                    onPressed:
+                        (viewModel.isDeliveringPin ||
+                                viewModel.isReportingFailure)
+                            ? null
+                            : () => _openFailedDeliverySheet(context, active),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: CourierPalette.dangerRed,
+                      backgroundColor: CourierPalette.dangerWash,
+                      side: const BorderSide(
+                        color: CourierPalette.dangerRed,
+                        width: 1.4,
+                      ),
+                      shape: const StadiumBorder(),
+                    ),
+                    icon: const Icon(Icons.undo_rounded, size: 18),
+                    label: const Text(
+                      'فشل التوصيل',
+                      style: TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

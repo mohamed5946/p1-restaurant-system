@@ -44,19 +44,11 @@ class _OrdersKitchenTabState extends State<OrdersKitchenTab> {
   }
 
   String _formatSlaCountdown(OrderModel order) {
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final diffSec = ((order.acceptDeadlineAt - nowMs) / 1000).floor();
-    if (order.isOverdue || diffSec <= 0) {
-      final lateSec = diffSec.abs();
-      final mins = lateSec ~/ 60;
-      final secs = (lateSec % 60).toString().padLeft(2, '0');
-      return P1Formatters.toWesternDigits(
-        'تأخر قبول الفرع منذ $mins:$secs — يلزم تصرف فوري',
-      );
-    }
-    final mins = diffSec ~/ 60;
-    final secs = (diffSec % 60).toString().padLeft(2, '0');
-    return P1Formatters.toWesternDigits('متبقي $mins:$secs للقبول');
+    // Clamped, realistic delay display (fixture orders can be days old).
+    return QadoraLayout.formatAcceptDelayAr(
+      acceptDeadlineAtMs: order.acceptDeadlineAt,
+      isOverdue: order.isOverdue,
+    );
   }
 
   Future<void> _showTransferDialog(BuildContext context, OrderModel order) async {
